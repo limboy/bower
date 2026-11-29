@@ -286,11 +286,15 @@ struct SearchSheet: View {
             }
             .padding(16)
 
-            if !query.isEmpty {
-                Divider()
-                if results.isEmpty {
+            Divider()
+            // One fixed-height area for every state, so the sheet doesn't
+            // resize (and flash) as typing switches between them.
+            Group {
+                if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    ContentUnavailableView("Search Your Library", systemImage: "magnifyingglass",
+                                           description: Text("Find videos by title, channel, or playlist."))
+                } else if results.isEmpty {
                     ContentUnavailableView.search(text: query)
-                        .frame(height: 220)
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
@@ -302,13 +306,14 @@ struct SearchSheet: View {
                             }
                             .padding(8)
                         }
-                        .frame(height: 380)
                         .onChange(of: highlighted) { _, id in
                             if let id { proxy.scrollTo(id) }
                         }
                     }
                 }
             }
+            .frame(maxWidth: .infinity)
+            .frame(height: 380)
         }
         .frame(width: 600)
         .background(WindowAccessor { sheetWindow = $0 })
