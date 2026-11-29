@@ -6,6 +6,8 @@ nonisolated struct LibraryFile: Codable, Sendable {
     var channels: [Source] = []
     var folders: [Folder] = []
     var sidebarOrder: [SidebarEntry] = []
+    /// Optional so library files written before pinning still decode.
+    var pinned: [SourceRef]?
 }
 
 nonisolated struct UserFile: Codable, Sendable {
@@ -25,6 +27,9 @@ final class LibraryStore {
     private(set) var channels: [Source] = []
     private(set) var folders: [Folder] = []
     private(set) var sidebarOrder: [SidebarEntry] = []
+    /// Sources shown in the sidebar's Pinned section, in display order. They
+    /// keep their place in `sidebarOrder`, so unpinning puts them back.
+    private(set) var pinned: [SourceRef] = []
 
     private(set) var bookmarks: [String: Bookmark] = [:]
     private(set) var watchHistory: [HistoryEntry] = []
@@ -50,6 +55,7 @@ final class LibraryStore {
             channels = file.channels
             folders = file.folders
             sidebarOrder = file.sidebarOrder
+            pinned = file.pinned ?? []
             // Only with a library to compare against: pruning against an
             // empty one would delete every avatar.
             AvatarCache.prune(keeping: channels.compactMap(\.thumbnail))
@@ -70,7 +76,7 @@ final class LibraryStore {
     private func scheduleLibrarySave(contentChanged: Bool = true) {
         if contentChanged { contentRevision += 1 }
         librarySaveTask?.cancel()
-        let snapshot = LibraryFile(playlists: playlists, channels: channels, folders: folders, sidebarOrder: sidebarOrder)
+        let snapshot = LibraryFile(playlists: playlists, channels: channels, folders: folders, sidebarOrder: sidebarOrder, pinned: pinned)
         librarySaveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
@@ -105,7 +111,7 @@ final class LibraryStore {
     func flush() {
         if librarySaveTask != nil {
             librarySaveTask?.cancel()
-            JSONFile.write(LibraryFile(playlists: playlists, channels: channels, folders: folders, sidebarOrder: sidebarOrder), to: AppPaths.library)
+            JSONFile.write(LibraryFile(playlists: playlists, channels: channels, folders: folders, sidebarOrder: sidebarOrder, pinned: pinned), to: AppPaths.library)
         }
         if userSaveTask != nil {
             userSaveTask?.cancel()
@@ -195,7 +201,31 @@ final class LibraryStore {
     func remove(_ ref: SourceRef) {
         if ref.type == .playlist { playlists.removeAll { $0.id == ref.id } } else { channels.removeAll { $0.id == ref.id } }
         removeFromOrder(ref)
+        pinned.removeAll { $0 == ref }
         scheduleLibrarySave()
+    }
+
+    // MARK: Pinning
+
+    func isPinned(_ ref: SourceRef) -> Bool { pinned.contains(ref) }
+
+    func setPinned(_ ref: SourceRef, _ value: Bool) {
+        guard value != isPinned(ref) else { return }
+        if value {
+            guard source(ref) != nil else { return }
+            pinned.append(ref)
+        } else {
+            pinned.removeAll { $0 == ref }
+        }
+        scheduleLibrarySave(contentChanged: false)
+    }
+
+    func movePinned(fromOffsets source: IndexSet, toOffset destination: Int) {
+        var next = pinned
+        next.move(fromOffsets: source, toOffset: destination)
+        guard next != pinned else { return }
+        pinned = next
+        scheduleLibrarySave(contentChanged: false)
     }
 
     // MARK: Folders & ordering
@@ -234,6 +264,7 @@ final class LibraryStore {
             let channelIDs = Set(children.filter { $0.type == .channel }.map(\.id))
             playlists.removeAll { playlistIDs.contains($0.id) }
             channels.removeAll { channelIDs.contains($0.id) }
+            pinned.removeAll { children.contains($0) }
         } else {
             insertAtTop(children.map { .source($0) })
         }
@@ -342,8 +373,12 @@ final class LibraryStore {
             next.append(.folder(id: folder.id, children: []))
         }
 
-        guard next != sidebarOrder else { return false }
+        var seenPinned = Set<SourceRef>()
+        let nextPinned = pinned.filter { exists[$0.type]?.contains($0.id) == true && seenPinned.insert($0).inserted }
+
+        guard next != sidebarOrder || nextPinned != pinned else { return false }
         sidebarOrder = next
+        pinned = nextPinned
         return true
     }
 

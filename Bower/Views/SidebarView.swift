@@ -11,7 +11,7 @@ private struct SidebarRow: Identifiable, Hashable {
     var id: String {
         switch kind {
         case .folder(let folder): "folder:\(folder.id)"
-        case .source(let ref, _): "\(ref.type.rawValue):\(ref.id)"
+        case .source(let ref, _): SidebarView.rowID(for: ref)
         }
     }
 
@@ -77,6 +77,17 @@ struct SidebarView: View {
                         Image(systemName: "arrow.down.circle")
                     }
                     .tag(LibrarySelection.downloads)
+                }
+
+                if !pinnedRefs.isEmpty {
+                    Section("Pinned") {
+                        ForEach(pinnedRefs, id: \.self) { ref in
+                            pinnedRowView(ref)
+                                .id(Self.rowID(for: ref))
+                                .tag(LibrarySelection(ref))
+                        }
+                        .onMove { from, to in store.movePinned(fromOffsets: from, toOffset: to) }
+                    }
                 }
 
                 Section("Library") {
@@ -150,23 +161,42 @@ struct SidebarView: View {
 
     // MARK: Rows
 
+    fileprivate static func rowID(for ref: SourceRef) -> String {
+        "\(ref.type.rawValue):\(ref.id)"
+    }
+
+    private var pinnedRefs: [SourceRef] {
+        store.pinned.filter { store.source($0) != nil }
+    }
+
+    /// The Library section's rows. Pinned sources are listed in the Pinned
+    /// section instead, so each source has a single row (and selection tag).
     private func buildRows() -> [SidebarRow] {
+        let pinned = Set(store.pinned)
         var rows: [SidebarRow] = []
         for entry in store.sidebarOrder {
             switch entry {
             case .source(let ref):
-                if store.source(ref) != nil { rows.append(SidebarRow(kind: .source(ref, parent: nil))) }
+                if !pinned.contains(ref), store.source(ref) != nil { rows.append(SidebarRow(kind: .source(ref, parent: nil))) }
             case .folder(let id, let children):
                 guard let folder = store.folder(id) else { continue }
                 rows.append(SidebarRow(kind: .folder(folder)))
                 if !folder.isCollapsed {
-                    for child in children where store.source(child) != nil {
+                    for child in children where !pinned.contains(child) && store.source(child) != nil {
                         rows.append(SidebarRow(kind: .source(child, parent: id)))
                     }
                 }
             }
         }
         return rows
+    }
+
+    @ViewBuilder
+    private func pinnedRowView(_ ref: SourceRef) -> some View {
+        if let source = store.source(ref) {
+            SourceLabel(source: source, kind: ref.type, isRefreshing: app.library.refreshingRefs.contains(ref))
+                .contextMenu { sourceMenu(ref: ref, title: source.title, parent: store.folderID(containing: ref)) }
+        }
     }
 
     @ViewBuilder
@@ -220,20 +250,22 @@ struct SidebarView: View {
 
     private func revealPlayingSource(in rows: [SidebarRow], using proxy: ScrollViewProxy) {
         guard let ref = app.playingSourceRef else { return }
-        if let folderID = store.folderID(containing: ref),
+        if !store.isPinned(ref),
+           let folderID = store.folderID(containing: ref),
            let folder = store.folder(folderID),
            folder.isCollapsed {
             withAnimation(.snappy(duration: 0.2)) {
                 store.setFolderCollapsed(folderID, false)
             }
         }
-        pendingRevealID = "\(ref.type.rawValue):\(ref.id)"
+        pendingRevealID = Self.rowID(for: ref)
         scrollToPendingIfVisible(in: rows, using: proxy)
     }
 
     private func scrollToPendingIfVisible(in rows: [SidebarRow], using proxy: ScrollViewProxy) {
         guard let rowID = pendingRevealID,
-              rows.contains(where: { $0.id == rowID }) else { return }
+              rows.contains(where: { $0.id == rowID }) || pinnedRefs.contains(where: { Self.rowID(for: $0) == rowID })
+        else { return }
         pendingRevealID = nil
         DispatchQueue.main.async {
             withAnimation(.snappy(duration: 0.25)) {
@@ -248,6 +280,12 @@ struct SidebarView: View {
             .disabled(app.library.isRefreshing)
         Button("Reload All Videos") { app.library.refresh(ref, full: true) }
             .disabled(app.library.isRefreshing)
+        Divider()
+        if store.isPinned(ref) {
+            Button("Unpin") { withAnimation(.snappy(duration: 0.2)) { store.setPinned(ref, false) } }
+        } else {
+            Button("Pin") { withAnimation(.snappy(duration: 0.2)) { store.setPinned(ref, true) } }
+        }
         Divider()
         Menu("Move to Folder") {
             ForEach(store.folders.filter { $0.id != parent }) { folder in
