@@ -90,6 +90,10 @@ struct VideoGridView: View {
 
 /// Shared spacing and sizing for every section's video cards.
 struct VideoGrid<Content: View>: View {
+    /// Called when scrolling comes within a screen of the end, for lists
+    /// that load more as they go. Cards' `onAppear` can't be used for that:
+    /// the lazy grid builds cards well before they are on screen.
+    var onNearEnd: (() -> Void)? = nil
     @ViewBuilder var content: () -> Content
 
     private let columns = [GridItem(.adaptive(minimum: 230, maximum: 340), spacing: 20, alignment: .top)]
@@ -100,6 +104,11 @@ struct VideoGrid<Content: View>: View {
                 .padding(.horizontal, 28)
                 .padding(.top, 20)
                 .padding(.bottom, 28)
+        }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.containerSize.height * 2 >= geometry.contentSize.height
+        } action: { _, nearEnd in
+            if nearEnd { onNearEnd?() }
         }
     }
 }
@@ -364,6 +373,9 @@ struct VideoContextMenu: View {
     var body: some View {
         let isBookmarked = app.store.isBookmarked(video.id)
         Button("Play") { app.play(video) }
+        if let channelID = video.channelID, app.currentPreview?.ref.id != channelID || app.selection != .youtube {
+            Button("Go to Channel") { app.openSource(SourceRef(type: .channel, id: channelID)) }
+        }
         Divider()
         Button(isBookmarked ? "Remove Bookmark" : "Bookmark") { app.store.toggleBookmark(video) }
         if app.store.isSkipped(video.id) {

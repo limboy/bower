@@ -155,10 +155,38 @@ nonisolated enum InnerTubeParser {
             }
         }
 
-        return Video(id: id, title: title, thumbnail: thumbnail(for: id), duration: duration, publishedAt: publishedAt)
+        return Video(id: id, title: title, thumbnail: thumbnail(for: id), duration: duration, publishedAt: publishedAt,
+                     channelID: channelID(in: lockup["metadata"] ?? [:]))
     }
 
     // MARK: Search results
+
+    /// Videos in a search response (first page or continuation), each with
+    /// its channel's name as `sourceTitle`. Unlike a channel or playlist page,
+    /// the next-page token sits beside the results rather than among them.
+    static func videoSearchPage(from json: Any) -> Page {
+        var page = Page()
+        var seen = Set<String>()
+        var renderers: [Any] = []
+        JSONNode.all("videoRenderer", in: json, into: &renderers)
+        for case let renderer as [String: Any] in renderers {
+            guard var video = parseRenderer(renderer), seen.insert(video.id).inserted else { continue }
+            video.sourceTitle = JSONNode.text(renderer["ownerText"]) ?? JSONNode.text(renderer["longBylineText"])
+            page.videos.append(video)
+        }
+        // Newer responses use lockups for videos too.
+        var lockups: [Any] = []
+        JSONNode.all("lockupViewModel", in: json, into: &lockups)
+        for case let lockup as [String: Any] in lockups {
+            guard var video = parseLockup(lockup), seen.insert(video.id).inserted else { continue }
+            let rows = JSONNode.value(lockup, "metadata", "lockupMetadataViewModel", "metadata",
+                                      "contentMetadataViewModel", "metadataRows") as? [Any]
+            video.sourceTitle = JSONNode.text(JSONNode.value(rows?.first, "metadataParts", "0", "text"))
+            page.videos.append(video)
+        }
+        page.continuation = firstContinuation(in: json)
+        return page
+    }
 
     /// Channels (`channelRenderer`) or playlists (`lockupViewModel` of type
     /// playlist or course) in a search response, in YouTube's order.
@@ -202,7 +230,14 @@ nonisolated enum InnerTubeParser {
 
         let rows = JSONNode.value(lockup, "metadata", "lockupMetadataViewModel", "metadata",
                                   "contentMetadataViewModel", "metadataRows") as? [Any]
-        let owner = JSONNode.text(JSONNode.value(rows?.first, "metadataParts", "0", "text"))
+        // Search results lead with the owner; a channel's own Playlists tab
+        // has only the type ("Playlist") and a "View full playlist" link.
+        let nonOwners: Set<String> = ["Playlist", "Course", "Podcast", "Mix", "View full playlist", "View full course"]
+        let owner = (rows ?? []).lazy
+            .compactMap { $0 as? [String: Any] }
+            .flatMap { ($0["metadataParts"] as? [Any]) ?? [] }
+            .compactMap { JSONNode.text(JSONNode.value($0, "text")) }
+            .first { !nonOwners.contains($0) && !$0.isEmpty }
 
         var badges: [Any] = []
         JSONNode.all("thumbnailBadgeViewModel", in: lockup["contentImage"] ?? [:], into: &badges)
@@ -217,6 +252,51 @@ nonisolated enum InnerTubeParser {
             .first { $0.hasPrefix("http") }
         let subtitle = [owner, count].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         return SourceSearchResult(kind: .playlist, id: id, title: title, subtitle: subtitle, thumbnail: thumbnail)
+    }
+
+    /// The first channel (`UC…`) a node links to.
+    static func channelID(in node: Any) -> String? {
+        var endpoints: [Any] = []
+        JSONNode.all("browseEndpoint", in: node, into: &endpoints)
+        return endpoints.lazy.compactMap { ($0 as? [String: Any])?["browseId"] as? String }.first { $0.hasPrefix("UC") }
+    }
+
+    /// The display texts under `node` (`content`, `simpleText` and run
+    /// `text` values), for headers whose layout varies: the caller picks the
+    /// ones it wants by their shape, such as "@handle" or "12 videos".
+    static func texts(in node: Any) -> [String] {
+        var out: [String] = []
+        func walk(_ node: Any) {
+            if let dict = node as? [String: Any] {
+                for (key, value) in dict {
+                    if let string = value as? String, ["content", "simpleText", "text"].contains(key) {
+                        out.append(string)
+                    } else {
+                        walk(value)
+                    }
+                }
+            } else if let array = node as? [Any] {
+                array.forEach(walk)
+            }
+        }
+        walk(node)
+        return out
+    }
+
+    /// A video count such as "256 videos" or "16 lessons" among `texts`.
+    static func countText(in texts: [String]) -> String? {
+        texts.first { $0.range(of: #"^[\d.,]+[KMB]? (videos?|lessons?)$"#, options: .regularExpression) != nil }
+    }
+
+    /// The next-page token of the first `continuationItemRenderer` in `json`.
+    static func firstContinuation(in json: Any) -> String? {
+        var holders: [Any] = []
+        JSONNode.all("continuationItemRenderer", in: json, into: &holders)
+        return holders.lazy.compactMap { holder -> String? in
+            var commands: [Any] = []
+            JSONNode.all("continuationCommand", in: holder, into: &commands)
+            return commands.lazy.compactMap { ($0 as? [String: Any])?["token"] as? String }.first
+        }.first
     }
 
     private static func isMembersOnly(_ node: Any) -> Bool {
@@ -238,7 +318,8 @@ nonisolated enum InnerTubeParser {
         var published = JSONNode.text(renderer["publishedTimeText"]) ?? ""
         if published.isEmpty, let info = JSONNode.text(renderer["videoInfo"]) { published = info }
 
+        let byline = renderer["ownerText"] ?? renderer["shortBylineText"] ?? renderer["longBylineText"]
         return Video(id: id, title: title, thumbnail: thumbnail(for: id), duration: duration,
-                     publishedAt: RelativeTime.parse(published))
+                     publishedAt: RelativeTime.parse(published), channelID: byline.flatMap(channelID(in:)))
     }
 }

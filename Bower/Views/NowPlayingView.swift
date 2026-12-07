@@ -116,6 +116,11 @@ private struct VideoHeader: View {
                     .buttonStyle(.plain)
                     .onHover { isHoveringSource = $0 }
                     .help("Reveal \(sourceTitle) in Sidebar")
+                } else if let sourceTitle, let channelID = video.channelID {
+                    // Not in the library: look through the channel first.
+                    OwnerLink(name: sourceTitle) {
+                        app.openSource(SourceRef(type: .channel, id: channelID))
+                    }
                 } else if let sourceTitle {
                     Text(sourceTitle)
                 }

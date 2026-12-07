@@ -54,6 +54,8 @@ struct SidebarView: View {
                     Label("Latest", systemImage: "sparkles.tv")
                         .tag(LibrarySelection.latest)
                         .background(FolderDropInstaller(canDrop: canDrop(_:intoFolder:), onDrop: drop(_:intoFolder:)))
+                    Label("YouTube", systemImage: "play.rectangle")
+                        .tag(LibrarySelection.youtube)
                     Label("Bookmarks", systemImage: "bookmark")
                         .tag(LibrarySelection.bookmarks)
                     Label("History", systemImage: "clock.arrow.circlepath")

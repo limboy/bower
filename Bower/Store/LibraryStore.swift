@@ -471,7 +471,7 @@ final class LibraryStore {
             return watchHistory.map(\.video)
         case .hidden:
             return hiddenVideos()
-        case .downloads:
+        case .downloads, .youtube:
             return []
         }
     }
@@ -553,6 +553,7 @@ final class LibraryStore {
         case .history: "History"
         case .hidden: "Hidden"
         case .downloads: "Downloads"
+        case .youtube: "YouTube"
         case .folder(let id): folder(id)?.name ?? "Folder"
         case .playlist, .channel: selection.sourceRef.flatMap { source($0)?.title } ?? ""
         }

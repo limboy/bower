@@ -8,6 +8,9 @@ nonisolated struct Video: Codable, Hashable, Identifiable, Sendable {
     var duration: String
     var publishedAt: Double?
     var sourceTitle: String?
+    /// The uploader, when the page the video came from names it (search
+    /// results, playlists); a channel's own videos leave it out.
+    var channelID: String?
 
     var watchURL: URL { URL(string: "https://www.youtube.com/watch?v=\(id)")! }
 
@@ -123,6 +126,8 @@ nonisolated enum LibrarySelection: Hashable, Sendable {
     case history
     case hidden
     case downloads
+    /// Videos found by searching YouTube, kept only for this session.
+    case youtube
     case playlist(String)
     case channel(String)
     case folder(String)

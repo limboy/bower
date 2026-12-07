@@ -51,6 +51,8 @@ struct AppCommands: Commands {
                 .keyboardShortcut("4")
             Button("Hidden") { model.selection = .hidden }
                 .keyboardShortcut("5")
+            Button("YouTube") { model.selection = .youtube }
+                .keyboardShortcut("6")
             Divider()
             Button("Clear Watch History") { model.store.clearHistory() }
                 .disabled(model.store.watchHistory.isEmpty)

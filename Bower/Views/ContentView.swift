@@ -23,20 +23,26 @@ struct ContentView: View {
                 if !app.isPlayerVisible {
                     if app.selection == .downloads {
                         DownloadsView()
+                    } else if app.selection == .youtube {
+                        YouTubeView()
                     } else {
                         VideoGridView()
                     }
                 }
             }
             .toolbar {
-                if app.isPlayerVisible {
+                if app.isPlayerVisible || app.canGoBackInYouTube {
                     ToolbarItem(placement: .navigation) {
                         Button {
-                            withAnimation(.snappy(duration: 0.25)) { app.isPlayerVisible = false }
+                            if app.isPlayerVisible {
+                                withAnimation(.snappy(duration: 0.25)) { app.isPlayerVisible = false }
+                            } else {
+                                app.youtubeBack()
+                            }
                         } label: {
                             Label("Back", systemImage: "chevron.left")
                         }
-                        .help("Back to \(app.displayedTitle)")
+                        .help(backHelp)
                         .keyboardShortcut("[", modifiers: .command)
                     }
                 }
@@ -130,6 +136,13 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(title)
         .help(help)
+    }
+
+    private var backHelp: String {
+        if app.isPlayerVisible { return "Back to \(app.displayedTitle)" }
+        let path = app.youtubePath
+        let previous = path.count >= 2 ? path[path.count - 2].title : "YouTube"
+        return "Back to \(previous.isEmpty ? "YouTube" : previous)"
     }
 
     private var refreshFailureTitle: String {

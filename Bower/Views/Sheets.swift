@@ -242,14 +242,16 @@ private struct SearchResult: Identifiable {
 }
 
 /// What ⌘K searches: videos already in the library, or YouTube itself for
-/// channels and playlists to follow.
+/// videos to watch (shown on the YouTube page) or channels and playlists to
+/// follow.
 private enum SearchScope: String, CaseIterable, Identifiable {
-    case library, channels, playlists
+    case library, videos, channels, playlists
     var id: Self { self }
 
     var title: String {
         switch self {
         case .library: "Library"
+        case .videos: "Videos"
         case .channels: "Channels"
         case .playlists: "Playlists"
         }
@@ -258,6 +260,7 @@ private enum SearchScope: String, CaseIterable, Identifiable {
     var prompt: String {
         switch self {
         case .library: "Search videos in your library"
+        case .videos: "Search YouTube for videos"
         case .channels: "Search YouTube for channels"
         case .playlists: "Search YouTube for playlists"
         }
@@ -265,7 +268,7 @@ private enum SearchScope: String, CaseIterable, Identifiable {
 
     var sourceKind: SourceKind? {
         switch self {
-        case .library: nil
+        case .library, .videos: nil
         case .channels: .channel
         case .playlists: .playlist
         }
@@ -340,7 +343,7 @@ struct SearchSheet: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-                .help("Search your library, or YouTube for channels and playlists to add (Tab switches)")
+                .help("Search your library, or YouTube for videos to watch and channels and playlists to add (Tab switches)")
             }
             .padding(16)
 
@@ -348,10 +351,10 @@ struct SearchSheet: View {
             // One fixed-height area for every state, so the sheet doesn't
             // resize (and flash) as typing switches between them.
             Group {
-                if scope == .library {
-                    libraryContent
-                } else {
-                    remoteContent
+                switch scope {
+                case .library: libraryContent
+                case .videos: videosContent
+                case .channels, .playlists: remoteContent
                 }
             }
             .frame(maxWidth: .infinity)
@@ -454,6 +457,16 @@ struct SearchSheet: View {
 
     // MARK: YouTube
 
+    private var videosContent: some View {
+        ContentUnavailableView {
+            Label("Watch Anything on YouTube", systemImage: "play.rectangle")
+        } description: {
+            Text(trimmedQuery.isEmpty
+                 ? "Type what you're looking for and press Return. Results open on the YouTube page."
+                 : "Press Return to search YouTube for “\(trimmedQuery)”.")
+        }
+    }
+
     @ViewBuilder
     private var remoteContent: some View {
         let noun = scope == .channels ? "Channels" : "Playlists"
@@ -465,7 +478,7 @@ struct SearchSheet: View {
                 Label("Find \(noun) on YouTube", systemImage: scope == .channels ? "person.crop.circle.badge.plus" : "text.badge.plus")
             } description: {
                 Text(trimmedQuery.isEmpty
-                     ? "Type a name and press Return. Pick a result to add it to your library."
+                     ? "Type a name and press Return. Pick a result to look through it, or Add it straight away."
                      : "Press Return to search YouTube for “\(trimmedQuery)”.")
             }
         } else if let remoteError {
@@ -514,7 +527,7 @@ struct SearchSheet: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             } else {
-                Button("Add") { activate(result) }
+                Button("Add") { add(result) }
                     .controlSize(.small)
                     .disabled(addingID != nil)
             }
@@ -524,7 +537,7 @@ struct SearchSheet: View {
         .contentShape(Rectangle())
         .onHover { if $0 { highlighted = result.id } }
         .onTapGesture { activate(result) }
-        .help(inLibrary ? "Show in your library" : "Add to your library")
+        .help(inLibrary ? "Show in your library" : "Look through it before adding")
     }
 
     private func runRemoteSearch() {
@@ -556,13 +569,16 @@ struct SearchSheet: View {
         }
     }
 
-    /// Shows a result already in the library; otherwise adds it, then shows it.
+    /// Opens a result: the library's list if it's there, otherwise a preview
+    /// on the YouTube page to look through before adding.
     private func activate(_ result: SourceSearchResult) {
-        if app.store.source(result.ref) != nil {
-            dismiss()
-            app.selection = LibrarySelection(result.ref)
-            return
-        }
+        guard addingID == nil else { return }
+        dismiss()
+        app.openSource(result.ref, seed: result)
+    }
+
+    /// Adds a result straight away, then shows it.
+    private func add(_ result: SourceSearchResult) {
         guard addingID == nil else { return }
         addingID = result.id
         addError = nil
@@ -600,6 +616,10 @@ struct SearchSheet: View {
         switch scope {
         case .library:
             if let pick = results.first(where: { $0.id == highlighted }) ?? results.first { open(pick) }
+        case .videos:
+            guard !trimmedQuery.isEmpty else { return }
+            dismiss()
+            app.searchYouTube(trimmedQuery)
         case .channels, .playlists:
             if searchedKey == currentKey, !isSearching,
                let pick = remoteResults.first(where: { $0.id == highlighted }) ?? remoteResults.first {
@@ -622,6 +642,8 @@ struct SearchSheet: View {
         case .library:
             results = search(query)
             highlighted = results.first?.id
+        case .videos:
+            highlighted = nil
         case .channels, .playlists:
             highlighted = nil
             // Switching scope is a deliberate act, so search what's typed.

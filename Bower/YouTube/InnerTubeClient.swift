@@ -41,6 +41,29 @@ nonisolated struct SourceSearchResult: Identifiable, Sendable {
     var ref: SourceRef { SourceRef(type: kind, id: id) }
 }
 
+/// What a channel or playlist page says about itself, for previewing one
+/// that isn't in the library.
+nonisolated struct SourceHeader: Sendable {
+    var title: String
+    /// Handle, subscribers and video count for a channel; owner and video
+    /// count for a playlist.
+    var subtitle: String
+    var thumbnail: String?
+    /// A playlist's owner.
+    var ownerID: String?
+    var ownerName: String?
+}
+
+nonisolated struct SourcePreviewPage: Sendable {
+    var header: SourceHeader
+    var videos: InnerTubeParser.Page
+}
+
+nonisolated struct SourceResultsPage: Sendable {
+    var results: [SourceSearchResult]
+    var continuation: String?
+}
+
 /// A minimal InnerTube (YouTube's internal API) client for the WEB client —
 /// just the calls Bower needs.
 nonisolated final class InnerTubeClient: Sendable {
@@ -133,17 +156,7 @@ nonisolated final class InnerTubeClient: Sendable {
     /// continuations up to the cap; otherwise only the first page is read.
     @concurrent
     func channel(id: String, fullHistory: Bool) async throws -> ChannelSnapshot {
-        // `params` selects the Videos tab.
-        let json = try await post("browse", body: ["browseId": id, "params": "EgZ2aWRlb3PyBgQKAjoA"])
-
-        let metadata = JSONNode.first("channelMetadataRenderer", in: json) as? [String: Any]
-        guard let metadata else {
-            if let alert = JSONNode.first("alertRenderer", in: json), let text = JSONNode.text(JSONNode.value(alert, "text")) {
-                throw YouTubeError(text)
-            }
-            throw YouTubeError("This channel isn't available.")
-        }
-        let avatars = JSONNode.value(metadata, "avatar", "thumbnails") as? [[String: Any]]
+        let (json, metadata) = try await channelVideosTab(id: id)
 
         var page = InnerTubeParser.page(from: json)
         var videos = page.videos
@@ -156,10 +169,28 @@ nonisolated final class InnerTubeClient: Sendable {
         return ChannelSnapshot(
             id: metadata["externalId"] as? String ?? id,
             title: metadata["title"] as? String ?? "",
-            // The smallest that stays sharp in the sidebar; the largest is ~900 px.
-            avatarURL: (avatars?.first { ($0["width"] as? Int ?? 0) >= 88 } ?? avatars?.last)?["url"] as? String,
+            avatarURL: Self.avatarURL(metadata),
             videos: Self.unique(videos)
         )
+    }
+
+    /// The first page of a channel's Videos tab, with its metadata.
+    private func channelVideosTab(id: String) async throws -> (json: Any, metadata: [String: Any]) {
+        // `params` selects the Videos tab.
+        let json = try await post("browse", body: ["browseId": id, "params": "EgZ2aWRlb3PyBgQKAjoA"])
+        guard let metadata = JSONNode.first("channelMetadataRenderer", in: json) as? [String: Any] else {
+            if let alert = JSONNode.first("alertRenderer", in: json), let text = JSONNode.text(JSONNode.value(alert, "text")) {
+                throw YouTubeError(text)
+            }
+            throw YouTubeError("This channel isn't available.")
+        }
+        return (json, metadata)
+    }
+
+    /// The smallest avatar that stays sharp in the sidebar; the largest is ~900 px.
+    private static func avatarURL(_ metadata: [String: Any]) -> String? {
+        let avatars = JSONNode.value(metadata, "avatar", "thumbnails") as? [[String: Any]]
+        return (avatars?.first { ($0["width"] as? Int ?? 0) >= 88 } ?? avatars?.last)?["url"] as? String
     }
 
     // MARK: Playlists
@@ -206,6 +237,79 @@ nonisolated final class InnerTubeClient: Sendable {
         return InnerTubeParser.sourceResults(from: json, kind: kind)
     }
 
+    /// One page of YouTube's video results for `query`, or the page after
+    /// `continuation` when given.
+    @concurrent
+    func searchVideos(_ query: String, continuation: String? = nil) async throws -> InnerTubeParser.Page {
+        // `params` is the search filter: type = video (no Shorts shelves,
+        // channels or playlists mixed in).
+        let body: [String: Any] = if let continuation { ["continuation": continuation] }
+            else { ["query": query, "params": "EgIQAQ=="] }
+        return InnerTubeParser.videoSearchPage(from: try await post("search", body: body))
+    }
+
+    // MARK: Previews
+
+    /// A channel's header and the first page of its Videos tab.
+    @concurrent
+    func channelPreview(id: String) async throws -> SourcePreviewPage {
+        let (json, metadata) = try await channelVideosTab(id: id)
+        let texts = InnerTubeParser.texts(in: JSONNode.value(json, "header") ?? [:])
+        let subtitle = [
+            texts.first { $0.hasPrefix("@") },
+            texts.first { $0.hasSuffix("subscribers") || $0.hasSuffix("subscriber") },
+            InnerTubeParser.countText(in: texts),
+        ].compactMap { $0 }.joined(separator: " · ")
+        let header = SourceHeader(title: metadata["title"] as? String ?? "", subtitle: subtitle,
+                                  thumbnail: Self.avatarURL(metadata))
+        return SourcePreviewPage(header: header, videos: InnerTubeParser.page(from: json))
+    }
+
+    /// One page of a channel's Playlists tab, or the page after `continuation`.
+    @concurrent
+    func channelPlaylists(id: String, continuation: String? = nil) async throws -> SourceResultsPage {
+        // `params` selects the Playlists tab.
+        let body: [String: Any] = if let continuation { ["continuation": continuation] }
+            else { ["browseId": id, "params": "EglwbGF5bGlzdHPyBgQKAkIA"] }
+        let json = try await post("browse", body: body)
+        return SourceResultsPage(results: InnerTubeParser.sourceResults(from: json, kind: .playlist),
+                                 continuation: InnerTubeParser.firstContinuation(in: json))
+    }
+
+    /// A playlist's header and its first page of videos.
+    @concurrent
+    func playlistPreview(id: String) async throws -> SourcePreviewPage {
+        let json = try await post("browse", body: ["browseId": "VL\(id)"])
+        let title = JSONNode.string(JSONNode.first("playlistMetadataRenderer", in: json), "title")
+            ?? JSONNode.text(JSONNode.value(JSONNode.first("pageHeaderRenderer", in: json), "pageTitle"))
+        guard let title else {
+            if let alert = JSONNode.first("alertRenderer", in: json), let text = JSONNode.text(JSONNode.value(alert, "text")) {
+                throw YouTubeError(text)
+            }
+            throw YouTubeError("This playlist doesn't exist or is private.")
+        }
+        let headerNode = JSONNode.value(json, "header") ?? [:]
+        let texts = InnerTubeParser.texts(in: headerNode)
+        // The newer header says "by Name"; the older one has `ownerText`.
+        let owner = texts.first { $0.hasPrefix("by ") }.map { String($0.dropFirst(3)) }
+            ?? JSONNode.text(JSONNode.value(headerNode, "playlistHeaderRenderer", "ownerText"))
+        let page = InnerTubeParser.page(from: json)
+        let header = SourceHeader(
+            title: title,
+            subtitle: [owner, InnerTubeParser.countText(in: texts)].compactMap { $0 }.joined(separator: " · "),
+            thumbnail: page.videos.first?.thumbnail,
+            ownerID: InnerTubeParser.channelID(in: headerNode),
+            ownerName: owner
+        )
+        return SourcePreviewPage(header: header, videos: page)
+    }
+
+    /// The page of a channel's or playlist's videos after `continuation`.
+    @concurrent
+    func moreVideos(continuation: String) async throws -> InnerTubeParser.Page {
+        InnerTubeParser.page(from: try await post("browse", body: ["continuation": continuation]))
+    }
+
     // MARK: Videos
 
     @concurrent
@@ -221,7 +325,8 @@ nonisolated final class InnerTubeClient: Sendable {
         let isLive = details["isLive"] as? Bool ?? false
         let seconds = Int(details["lengthSeconds"] as? String ?? "") ?? 0
         let duration = isLive || seconds == 0 ? "Live" : DurationText.format(seconds: seconds)
-        let video = Video(id: id, title: title, thumbnail: InnerTubeParser.thumbnail(for: id), duration: duration)
+        let video = Video(id: id, title: title, thumbnail: InnerTubeParser.thumbnail(for: id), duration: duration,
+                          sourceTitle: details["author"] as? String, channelID: details["channelId"] as? String)
         return VideoDetails(video: video, description: details["shortDescription"] as? String ?? "")
     }
 
