@@ -30,6 +30,17 @@ nonisolated struct VideoDetails: Sendable {
     var description: String
 }
 
+/// A channel or playlist found by searching YouTube.
+nonisolated struct SourceSearchResult: Identifiable, Sendable {
+    var kind: SourceKind
+    var id: String
+    var title: String
+    /// Handle and subscribers for a channel; owner and video count for a playlist.
+    var subtitle: String
+    var thumbnail: String?
+    var ref: SourceRef { SourceRef(type: kind, id: id) }
+}
+
 /// A minimal InnerTube (YouTube's internal API) client for the WEB client —
 /// just the calls Bower needs.
 nonisolated final class InnerTubeClient: Sendable {
@@ -180,6 +191,19 @@ nonisolated final class InnerTubeClient: Sendable {
     private static func unique(_ videos: [Video]) -> [Video] {
         var seen = Set<String>()
         return Array(videos.filter { seen.insert($0.id).inserted }.prefix(videoCap))
+    }
+
+    // MARK: Search
+
+    /// The first page of YouTube's results for `query`, limited to channels
+    /// or playlists. Videos are deliberately left out: Bower plays what you
+    /// follow, and search is only for finding things to follow.
+    @concurrent
+    func searchSources(_ query: String, kind: SourceKind) async throws -> [SourceSearchResult] {
+        // `params` is the search filter: type = channel or playlist.
+        let params = kind == .channel ? "EgIQAg==" : "EgIQAw=="
+        let json = try await post("search", body: ["query": query, "params": params])
+        return InnerTubeParser.sourceResults(from: json, kind: kind)
     }
 
     // MARK: Videos

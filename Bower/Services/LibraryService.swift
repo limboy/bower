@@ -180,13 +180,7 @@ final class LibraryService {
             throw YouTubeError(reason)
 
         case .playlist(let id):
-            if let existing = store.source(SourceRef(type: .playlist, id: id)) {
-                throw YouTubeError("“\(existing.title)” is already in your library.")
-            }
-            let snapshot = try await client.playlist(id: id, fullHistory: true)
-            store.upsert(Source(id: id, title: snapshot.title, thumbnail: snapshot.videos.first?.thumbnail,
-                                lastUpdated: nowMilliseconds(), items: snapshot.videos), kind: .playlist)
-            return Added(selection: .playlist(id))
+            return try await addPlaylist(id: id)
 
         case .video(let id):
             let details = try await client.video(id: id)
@@ -194,15 +188,36 @@ final class LibraryService {
             return Added(selection: .bookmarks, videoID: id)
 
         case .channel:
-            let id = try await client.resolveChannelID(text)
-            if let existing = store.source(SourceRef(type: .channel, id: id)) {
-                throw YouTubeError("“\(existing.title)” is already in your library.")
-            }
-            let snapshot = try await client.channel(id: id, fullHistory: true)
-            let avatar = await AvatarCache.ensure(channelID: snapshot.id, remoteURL: snapshot.avatarURL, existing: nil)
-            store.upsert(Source(id: snapshot.id, title: snapshot.title, thumbnail: avatar,
-                                lastUpdated: nowMilliseconds(), items: snapshot.videos), kind: .channel)
-            return Added(selection: .channel(snapshot.id))
+            return try await addChannel(id: try await client.resolveChannelID(text))
         }
+    }
+
+    /// Adds a channel or playlist found by search.
+    func add(_ ref: SourceRef) async throws -> Added {
+        switch ref.type {
+        case .playlist: try await addPlaylist(id: ref.id)
+        case .channel: try await addChannel(id: ref.id)
+        }
+    }
+
+    private func addPlaylist(id: String) async throws -> Added {
+        if let existing = store.source(SourceRef(type: .playlist, id: id)) {
+            throw YouTubeError("“\(existing.title)” is already in your library.")
+        }
+        let snapshot = try await InnerTubeClient.shared.playlist(id: id, fullHistory: true)
+        store.upsert(Source(id: id, title: snapshot.title, thumbnail: snapshot.videos.first?.thumbnail,
+                            lastUpdated: nowMilliseconds(), items: snapshot.videos), kind: .playlist)
+        return Added(selection: .playlist(id))
+    }
+
+    private func addChannel(id: String) async throws -> Added {
+        if let existing = store.source(SourceRef(type: .channel, id: id)) {
+            throw YouTubeError("“\(existing.title)” is already in your library.")
+        }
+        let snapshot = try await InnerTubeClient.shared.channel(id: id, fullHistory: true)
+        let avatar = await AvatarCache.ensure(channelID: snapshot.id, remoteURL: snapshot.avatarURL, existing: nil)
+        store.upsert(Source(id: snapshot.id, title: snapshot.title, thumbnail: avatar,
+                            lastUpdated: nowMilliseconds(), items: snapshot.videos), kind: .channel)
+        return Added(selection: .channel(snapshot.id))
     }
 }

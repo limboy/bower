@@ -31,7 +31,7 @@ struct AppCommands: Commands {
         }
 
         CommandMenu("Library") {
-            Button("Search Videos…") { model.activeSheet = .search }
+            Button("Search…") { model.activeSheet = .search }
                 .keyboardShortcut("k")
             Divider()
             Button("Check for New Videos") { model.library.refreshAll(full: false) }

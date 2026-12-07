@@ -241,10 +241,43 @@ private struct SearchResult: Identifiable {
     var id: String { "\(video.id)-\(sourceTitle)" }
 }
 
-/// Searches every video in the library (⌘K).
+/// What ⌘K searches: videos already in the library, or YouTube itself for
+/// channels and playlists to follow.
+private enum SearchScope: String, CaseIterable, Identifiable {
+    case library, channels, playlists
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .library: "Library"
+        case .channels: "Channels"
+        case .playlists: "Playlists"
+        }
+    }
+
+    var prompt: String {
+        switch self {
+        case .library: "Search videos in your library"
+        case .channels: "Search YouTube for channels"
+        case .playlists: "Search YouTube for playlists"
+        }
+    }
+
+    var sourceKind: SourceKind? {
+        switch self {
+        case .library: nil
+        case .channels: .channel
+        case .playlists: .playlist
+        }
+    }
+}
+
+/// Searches every video in the library, or YouTube for channels and
+/// playlists to add (⌘K).
 struct SearchSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @State private var scope: SearchScope = .library
     @State private var query = ""
     @State private var index: [SearchResult] = []
     @State private var results: [SearchResult] = []
@@ -252,6 +285,20 @@ struct SearchSheet: View {
     @FocusState private var fieldFocused: Bool
     @State private var sheetWindow: NSWindow?
     @State private var clickMonitor: Any?
+
+    // YouTube scopes. Searching is a network round trip, so it runs on
+    // Return rather than on every keystroke.
+    @State private var remoteResults: [SourceSearchResult] = []
+    /// The scope and query `remoteResults` answer, or nil before a search.
+    @State private var searchedKey: String?
+    @State private var searchTask: Task<Void, Never>?
+    @State private var isSearching = false
+    @State private var remoteError: String?
+    @State private var addingID: String?
+    @State private var addError: String?
+
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var currentKey: String { "\(scope.rawValue):\(trimmedQuery)" }
 
     private func search(_ query: String) -> [SearchResult] {
         let terms = query.lowercased().split(separator: " ")
@@ -272,17 +319,28 @@ struct SearchSheet: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                     .font(.title3)
-                TextField("Search videos in your library", text: $query)
+                TextField(scope.prompt, text: $query)
                     .textFieldStyle(.plain)
                     .font(.title3)
                     .focused($fieldFocused)
-                    .onSubmit { if let pick = results.first(where: { $0.id == highlighted }) ?? results.first { open(pick) } }
-                    .onKeyPress(.downArrow) { moveHighlight(1, in: results); return .handled }
-                    .onKeyPress(.upArrow) { moveHighlight(-1, in: results); return .handled }
+                    .onSubmit(submit)
+                    .onKeyPress(.downArrow) { moveHighlight(1); return .handled }
+                    .onKeyPress(.upArrow) { moveHighlight(-1); return .handled }
+                    .onKeyPress(.tab) { cycleScope(); return .handled }
                     .onChange(of: query) {
-                        results = search(query)
-                        highlighted = results.first?.id
+                        if scope == .library {
+                            results = search(query)
+                            highlighted = results.first?.id
+                        }
+                        addError = nil
                     }
+                Picker("Search In", selection: $scope) {
+                    ForEach(SearchScope.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .help("Search your library, or YouTube for channels and playlists to add (Tab switches)")
             }
             .padding(16)
 
@@ -290,30 +348,26 @@ struct SearchSheet: View {
             // One fixed-height area for every state, so the sheet doesn't
             // resize (and flash) as typing switches between them.
             Group {
-                if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                    ContentUnavailableView("Search Your Library", systemImage: "magnifyingglass",
-                                           description: Text("Find videos by title, channel, or playlist."))
-                } else if results.isEmpty {
-                    ContentUnavailableView.search(text: query)
+                if scope == .library {
+                    libraryContent
                 } else {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(spacing: 2) {
-                                ForEach(results) { result in
-                                    resultRow(result)
-                                        .id(result.id)
-                                }
-                            }
-                            .padding(8)
-                        }
-                        .onChange(of: highlighted) { _, id in
-                            if let id { proxy.scrollTo(id) }
-                        }
-                    }
+                    remoteContent
                 }
             }
             .frame(maxWidth: .infinity)
             .frame(height: 380)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let addError {
+                    Label(addError, systemImage: "exclamationmark.circle.fill")
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.bar)
+                }
+            }
         }
         .frame(width: 600)
         .background(WindowAccessor { sheetWindow = $0 })
@@ -323,21 +377,27 @@ struct SearchSheet: View {
             installClickMonitor()
         }
         .onDisappear {
+            searchTask?.cancel()
             if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
             clickMonitor = nil
         }
+        .onChange(of: scope) { scopeChanged() }
         .onExitCommand { dismiss() }
     }
 
-    /// The sheet blocks the window behind it, so clicks there never reach
-    /// SwiftUI; catch them here and treat them as a dismiss.
-    private func installClickMonitor() {
-        guard clickMonitor == nil else { return }
-        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
-            guard let sheetWindow, event.window !== sheetWindow,
-                  event.window === sheetWindow.sheetParent else { return event }
-            dismiss()
-            return nil
+    // MARK: Library
+
+    @ViewBuilder
+    private var libraryContent: some View {
+        if trimmedQuery.isEmpty {
+            ContentUnavailableView("Search Your Library", systemImage: "magnifyingglass",
+                                   description: Text("Find videos by title, channel, or playlist."))
+        } else if results.isEmpty {
+            ContentUnavailableView.search(text: query)
+        } else {
+            resultList(results.map(\.id)) { id in
+                if let result = results.first(where: { $0.id == id }) { resultRow(result) }
+            }
         }
     }
 
@@ -366,13 +426,6 @@ struct SearchSheet: View {
         .onTapGesture { open(result) }
     }
 
-    private func moveHighlight(_ delta: Int, in results: [SearchResult]) {
-        guard !results.isEmpty else { return }
-        let current = results.firstIndex { $0.id == highlighted } ?? -1
-        let next = min(max(current + delta, 0), results.count - 1)
-        highlighted = results[next].id
-    }
-
     private func buildIndex() {
         let store = app.store
         var seen = Set<String>()
@@ -397,6 +450,208 @@ struct SearchSheet: View {
     private func open(_ result: SearchResult) {
         dismiss()
         app.reveal(result.video.id, in: result.selection)
+    }
+
+    // MARK: YouTube
+
+    @ViewBuilder
+    private var remoteContent: some View {
+        let noun = scope == .channels ? "Channels" : "Playlists"
+        if isSearching {
+            ProgressView("Searching YouTube…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if trimmedQuery.isEmpty || searchedKey != currentKey {
+            ContentUnavailableView {
+                Label("Find \(noun) on YouTube", systemImage: scope == .channels ? "person.crop.circle.badge.plus" : "text.badge.plus")
+            } description: {
+                Text(trimmedQuery.isEmpty
+                     ? "Type a name and press Return. Pick a result to add it to your library."
+                     : "Press Return to search YouTube for “\(trimmedQuery)”.")
+            }
+        } else if let remoteError {
+            ContentUnavailableView("Couldn't Search YouTube", systemImage: "exclamationmark.triangle",
+                                   description: Text(remoteError))
+        } else if remoteResults.isEmpty {
+            ContentUnavailableView.search(text: trimmedQuery)
+        } else {
+            resultList(remoteResults.map(\.id)) { id in
+                if let result = remoteResults.first(where: { $0.id == id }) { remoteRow(result) }
+            }
+        }
+    }
+
+    private func remoteRow(_ result: SourceSearchResult) -> some View {
+        let isChannel = result.kind == .channel
+        let inLibrary = app.store.source(result.ref) != nil
+        return HStack(spacing: 10) {
+            RemoteImage(url: result.thumbnail, maxPixelSize: isChannel ? 96 : 160) {
+                Image(systemName: isChannel ? "person.crop.circle.fill" : "list.and.film")
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: isChannel ? 40 : 72, height: 40)
+            .clipShape(isChannel ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 4)))
+            .frame(width: 72)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(result.title)
+                    .lineLimit(1)
+                if !result.subtitle.isEmpty {
+                    Text(result.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            if inLibrary {
+                Label("In Library", systemImage: "checkmark")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if addingID == result.id {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Adding…")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            } else {
+                Button("Add") { activate(result) }
+                    .controlSize(.small)
+                    .disabled(addingID != nil)
+            }
+        }
+        .padding(6)
+        .background(result.id == highlighted ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(Rectangle())
+        .onHover { if $0 { highlighted = result.id } }
+        .onTapGesture { activate(result) }
+        .help(inLibrary ? "Show in your library" : "Add to your library")
+    }
+
+    private func runRemoteSearch() {
+        guard let kind = scope.sourceKind, !trimmedQuery.isEmpty else { return }
+        let key = currentKey
+        let text = trimmedQuery
+        searchTask?.cancel()
+        isSearching = true
+        remoteError = nil
+        addError = nil
+        searchTask = Task {
+            let outcome: Result<[SourceSearchResult], Error>
+            do {
+                outcome = .success(try await InnerTubeClient.shared.searchSources(text, kind: kind))
+            } catch {
+                outcome = .failure(error)
+            }
+            // A newer search, or leaving the scope, supersedes this one.
+            guard !Task.isCancelled, key == currentKey else { return }
+            switch outcome {
+            case .success(let found): remoteResults = found
+            case .failure(let error):
+                remoteResults = []
+                remoteError = error.localizedDescription
+            }
+            searchedKey = key
+            highlighted = remoteResults.first?.id
+            isSearching = false
+        }
+    }
+
+    /// Shows a result already in the library; otherwise adds it, then shows it.
+    private func activate(_ result: SourceSearchResult) {
+        if app.store.source(result.ref) != nil {
+            dismiss()
+            app.selection = LibrarySelection(result.ref)
+            return
+        }
+        guard addingID == nil else { return }
+        addingID = result.id
+        addError = nil
+        Task {
+            do {
+                let added = try await app.library.add(result.ref)
+                dismiss()
+                app.selection = added.selection
+            } catch {
+                addError = error.localizedDescription
+            }
+            addingID = nil
+        }
+    }
+
+    // MARK: Shared
+
+    private func resultList<Row: View>(_ ids: [String], @ViewBuilder row: @escaping (String) -> Row) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(ids, id: \.self) { id in
+                        row(id).id(id)
+                    }
+                }
+                .padding(8)
+            }
+            .onChange(of: highlighted) { _, id in
+                if let id { proxy.scrollTo(id) }
+            }
+        }
+    }
+
+    private func submit() {
+        switch scope {
+        case .library:
+            if let pick = results.first(where: { $0.id == highlighted }) ?? results.first { open(pick) }
+        case .channels, .playlists:
+            if searchedKey == currentKey, !isSearching,
+               let pick = remoteResults.first(where: { $0.id == highlighted }) ?? remoteResults.first {
+                activate(pick)
+            } else {
+                runRemoteSearch()
+            }
+        }
+    }
+
+    private func scopeChanged() {
+        searchTask?.cancel()
+        isSearching = false
+        remoteResults = []
+        remoteError = nil
+        searchedKey = nil
+        addError = nil
+        fieldFocused = true
+        switch scope {
+        case .library:
+            results = search(query)
+            highlighted = results.first?.id
+        case .channels, .playlists:
+            highlighted = nil
+            // Switching scope is a deliberate act, so search what's typed.
+            runRemoteSearch()
+        }
+    }
+
+    private func cycleScope() {
+        let all = SearchScope.allCases
+        scope = all[(all.firstIndex(of: scope)! + 1) % all.count]
+    }
+
+    private func moveHighlight(_ delta: Int) {
+        let ids = scope == .library ? results.map(\.id) : remoteResults.map(\.id)
+        guard !ids.isEmpty else { return }
+        let current = ids.firstIndex { $0 == highlighted } ?? -1
+        let next = min(max(current + delta, 0), ids.count - 1)
+        highlighted = ids[next]
+    }
+
+    /// The sheet blocks the window behind it, so clicks there never reach
+    /// SwiftUI; catch them here and treat them as a dismiss.
+    private func installClickMonitor() {
+        guard clickMonitor == nil else { return }
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
+            guard let sheetWindow, event.window !== sheetWindow,
+                  event.window === sheetWindow.sheetParent else { return event }
+            dismiss()
+            return nil
+        }
     }
 }
 

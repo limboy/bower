@@ -158,6 +158,67 @@ nonisolated enum InnerTubeParser {
         return Video(id: id, title: title, thumbnail: thumbnail(for: id), duration: duration, publishedAt: publishedAt)
     }
 
+    // MARK: Search results
+
+    /// Channels (`channelRenderer`) or playlists (`lockupViewModel` of type
+    /// playlist or course) in a search response, in YouTube's order.
+    static func sourceResults(from json: Any, kind: SourceKind) -> [SourceSearchResult] {
+        var nodes: [Any] = []
+        JSONNode.all(kind == .channel ? "channelRenderer" : "lockupViewModel", in: json, into: &nodes)
+        var seen = Set<String>()
+        return nodes.compactMap { node -> SourceSearchResult? in
+            guard let dict = node as? [String: Any] else { return nil }
+            let result = kind == .channel ? parseChannelResult(dict) : parsePlaylistResult(dict)
+            guard let result, seen.insert(result.id).inserted else { return nil }
+            return result
+        }
+    }
+
+    private static func parseChannelResult(_ renderer: [String: Any]) -> SourceSearchResult? {
+        guard let id = renderer["channelId"] as? String, id.hasPrefix("UC"),
+              let title = JSONNode.text(renderer["title"]), !title.isEmpty
+        else { return nil }
+        // Despite the names, the handle comes in `subscriberCountText` and
+        // the subscriber count in `videoCountText` on channel results.
+        let subtitle = [renderer["subscriberCountText"], renderer["videoCountText"]]
+            .compactMap { JSONNode.text($0) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        let thumbnails = JSONNode.value(renderer, "thumbnail", "thumbnails") as? [[String: Any]]
+        let thumbnail = (thumbnails?.first { ($0["width"] as? Int ?? 0) >= 88 } ?? thumbnails?.last)?["url"] as? String
+        return SourceSearchResult(kind: .channel, id: id, title: title, subtitle: subtitle,
+                                  thumbnail: thumbnail.map { $0.hasPrefix("//") ? "https:" + $0 : $0 })
+    }
+
+    private static func parsePlaylistResult(_ lockup: [String: Any]) -> SourceSearchResult? {
+        guard let type = lockup["contentType"] as? String,
+              type.contains("PLAYLIST") || type.contains("COURSE"),
+              let id = lockup["contentId"] as? String,
+              // Mixes (RD…) are generated per viewer and can't be browsed as a list.
+              !id.hasPrefix("RD"),
+              let title = JSONNode.text(JSONNode.value(lockup, "metadata", "lockupMetadataViewModel", "title")),
+              !title.isEmpty
+        else { return nil }
+
+        let rows = JSONNode.value(lockup, "metadata", "lockupMetadataViewModel", "metadata",
+                                  "contentMetadataViewModel", "metadataRows") as? [Any]
+        let owner = JSONNode.text(JSONNode.value(rows?.first, "metadataParts", "0", "text"))
+
+        var badges: [Any] = []
+        JSONNode.all("thumbnailBadgeViewModel", in: lockup["contentImage"] ?? [:], into: &badges)
+        let count = badges.lazy.compactMap { ($0 as? [String: Any])?["text"] as? String }.first
+
+        // Badge icons carry `sources` too (as `clientResource`, no URL), so
+        // take the first one that is an actual image.
+        var sourceLists: [Any] = []
+        JSONNode.all("sources", in: lockup["contentImage"] ?? [:], into: &sourceLists)
+        let thumbnail = sourceLists.lazy
+            .compactMap { ($0 as? [[String: Any]])?.first?["url"] as? String }
+            .first { $0.hasPrefix("http") }
+        let subtitle = [owner, count].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        return SourceSearchResult(kind: .playlist, id: id, title: title, subtitle: subtitle, thumbnail: thumbnail)
+    }
+
     private static func isMembersOnly(_ node: Any) -> Bool {
         var badges: [Any] = []
         JSONNode.all("badgeText", in: node, into: &badges)

@@ -104,7 +104,7 @@ struct ContentView: View {
                     withAnimation(.snappy(duration: 0.25)) { app.showPlayer() }
                 }
             }
-            toolbarButton("Search", systemImage: "magnifyingglass", help: "Search Videos (⌘K)") {
+            toolbarButton("Search", systemImage: "magnifyingglass", help: "Search (⌘K)") {
                 app.activeSheet = .search
             }
             if app.isPlayerVisible {
