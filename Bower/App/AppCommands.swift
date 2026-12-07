@@ -31,7 +31,7 @@ struct AppCommands: Commands {
         }
 
         CommandMenu("Library") {
-            Button("Search…") { model.activeSheet = .search }
+            Button("Search…") { model.showSearch() }
                 .keyboardShortcut("k")
             Divider()
             Button("Check for New Videos") { model.library.refreshAll(full: false) }
@@ -51,7 +51,7 @@ struct AppCommands: Commands {
                 .keyboardShortcut("4")
             Button("Hidden") { model.selection = .hidden }
                 .keyboardShortcut("5")
-            Button("YouTube") { model.selection = .youtube }
+            Button("Search") { model.selection = .youtube }
                 .keyboardShortcut("6")
             Divider()
             Button("Clear Watch History") { model.store.clearHistory() }

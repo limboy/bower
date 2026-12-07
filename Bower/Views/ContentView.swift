@@ -71,7 +71,6 @@ struct ContentView: View {
             switch sheet {
             case .add: AddSourceSheet()
             case .cookie: CookieSheet()
-            case .search: SearchSheet()
             }
         }
         .alert("Bower", isPresented: Binding(get: { app.alertMessage != nil }, set: { if !$0 { app.alertMessage = nil } })) {
@@ -101,17 +100,23 @@ struct ContentView: View {
     }
 
     // One persistent group stays at the trailing edge as the inspector toggles.
+    // Nothing at all, not even the glass capsule, when it has no buttons.
+    @ViewBuilder
     private var toolbarControls: some View {
+        let showsNowPlaying = !app.isPlayerVisible && app.playback.current != nil
+        if showsNowPlaying || app.isPlayerVisible {
+            toolbarGroup(showsNowPlaying: showsNowPlaying)
+        }
+    }
+
+    private func toolbarGroup(showsNowPlaying: Bool) -> some View {
         HStack(spacing: 2) {
-            if !app.isPlayerVisible, app.playback.current != nil {
+            if showsNowPlaying {
                 toolbarButton("Now Playing",
                               systemImage: app.playback.player.isPlaying ? "waveform" : "play.rectangle",
                               help: "Show Now Playing") {
                     withAnimation(.snappy(duration: 0.25)) { app.showPlayer() }
                 }
-            }
-            toolbarButton("Search", systemImage: "magnifyingglass", help: "Search (⌘K)") {
-                app.activeSheet = .search
             }
             if app.isPlayerVisible {
                 toolbarButton("Video List", systemImage: "sidebar.trailing",
@@ -141,8 +146,8 @@ struct ContentView: View {
     private var backHelp: String {
         if app.isPlayerVisible { return "Back to \(app.displayedTitle)" }
         let path = app.youtubePath
-        let previous = path.count >= 2 ? path[path.count - 2].title : "YouTube"
-        return "Back to \(previous.isEmpty ? "YouTube" : previous)"
+        let previous = path.count >= 2 ? path[path.count - 2].title : "Search"
+        return "Back to \(previous.isEmpty ? "Search" : previous)"
     }
 
     private var refreshFailureTitle: String {

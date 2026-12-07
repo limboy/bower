@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum ActiveSheet: String, Identifiable {
-    case add, cookie, search
+    case add, cookie
     var id: String { rawValue }
 }
 
@@ -64,6 +64,8 @@ final class AppModel {
     }
 
     var activeSheet: ActiveSheet?
+    /// Set to have the Search page put the cursor in its field once shown.
+    var wantsSearchFocus = false
     var alertMessage: String?
     private(set) var sidebarRevealToken = 0
 
@@ -165,6 +167,18 @@ final class AppModel {
             guard let video = await youtube.search(text), selection == .youtube else { return }
             play(video)
         }
+    }
+
+    /// Shows the Search page itself (not a channel or playlist opened from
+    /// it) with the cursor in its field (⌘K).
+    func showSearch() {
+        selection = .youtube
+        isPlayerVisible = false
+        if !youtubePath.isEmpty {
+            youtubePath = []
+            reloadDisplayed()
+        }
+        wantsSearchFocus = true
     }
 
     /// The channel or playlist the YouTube page shows, if any.
