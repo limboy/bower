@@ -100,6 +100,9 @@ final class PlaybackModel {
                 if let following, following.id != videoID { start(following, autoplay: autoplay) }
                 return
             }
+            if !isLocal && !info.isEmbeddable {
+                player.fallBackToWatchPage(for: videoID)
+            }
             guard cached == nil else { return }
             var text = info.description
             if text.isEmpty { text = await client.nextDescription(videoID: videoID) }

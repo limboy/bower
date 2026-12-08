@@ -83,6 +83,12 @@ struct AppCommands: Commands {
             }
             .keyboardShortcut("d")
             .disabled(playback.current == nil)
+            Button("Play Using YouTube Page") {
+                if let video = playback.current {
+                    playback.player.fallBackToWatchPage(for: video.id, forceAutoplay: true)
+                }
+            }
+            .disabled(playback.current == nil || playback.player.isLocal || playback.player.isWatchPage)
             Button("Open in YouTube") {
                 if let video = playback.current { NSWorkspace.shared.open(video.watchURL) }
             }

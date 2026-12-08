@@ -22,6 +22,7 @@ nonisolated struct PlaylistSnapshot: Sendable {
 
 nonisolated struct PlayerInfo: Sendable {
     var isMembersOnly = false
+    var isEmbeddable = true
     var description = ""
 }
 
@@ -339,8 +340,17 @@ nonisolated final class InnerTubeClient: Sendable {
     func playerInfo(videoID: String) async -> PlayerInfo {
         guard let json = try? await post("player", body: ["videoId": videoID]) else { return PlayerInfo() }
         var info = PlayerInfo()
-        if let status = JSONNode.value(json, "playabilityStatus") as? [String: Any], status["status"] as? String != "OK" {
-            info.isMembersOnly = JSONNode.string(status, "errorScreen", "playerLegacyDesktopYpcOfferRenderer", "offerId") == "sponsors_only_video"
+        if let status = JSONNode.value(json, "playabilityStatus") as? [String: Any] {
+            let state = status["status"] as? String
+            if state != "OK" {
+                info.isMembersOnly = JSONNode.string(status, "errorScreen", "playerLegacyDesktopYpcOfferRenderer", "offerId") == "sponsors_only_video"
+            }
+            let playableInEmbed = (status["playableInEmbed"] as? Bool) ?? true
+            let hasAgeGate = status["desktopLegacyAgeGateReason"] != nil
+            let canAttemptWatchPage = state == "OK" || state == "LOGIN_REQUIRED" || state == "AGE_CHECK_REQUIRED"
+            if canAttemptWatchPage && (!playableInEmbed || hasAgeGate) {
+                info.isEmbeddable = false
+            }
         }
         info.description = JSONNode.string(json, "videoDetails", "shortDescription") ?? ""
         return info

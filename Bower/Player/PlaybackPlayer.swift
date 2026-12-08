@@ -4,48 +4,94 @@ import Observation
 /// Keeps one set of transport controls while choosing local or YouTube media.
 @Observable
 final class PlaybackPlayer {
+    enum Source: Equatable {
+        case embed, watchPage, local
+    }
+
     let youtube = YouTubePlayer()
+    let watch = YouTubeWatchPlayer()
     private let local = LocalVideoPlayer()
+    private(set) var source: Source = .embed
     private(set) var localFileURL: URL?
 
     @ObservationIgnored private let downloads: DownloadManager
     @ObservationIgnored private var videoID: String?
     @ObservationIgnored private var failedLocalURL: URL?
+    @ObservationIgnored private var nonEmbeddableVideoIDs: Set<String> = []
+    @ObservationIgnored private var requestedStartAt: Double?
+    @ObservationIgnored private var requestedAutoplay = false
     @ObservationIgnored var onEnded: (() -> Void)?
     @ObservationIgnored var onStartedPlaying: (() -> Void)?
     @ObservationIgnored var onProgress: ((Double, Double) -> Void)?
     @ObservationIgnored var onSourceChanged: (() -> Void)?
 
-    var isLocal: Bool { localFileURL != nil }
+    var isLocal: Bool { source == .local }
+    var isWatchPage: Bool { source == .watchPage }
     var localAVPlayer: AVPlayer? { isLocal ? local.player : nil }
-    var isPlaying: Bool { isLocal ? local.isPlaying : youtube.isPlaying }
-    var currentTime: Double { isLocal ? local.currentTime : youtube.currentTime }
-    var duration: Double { isLocal ? local.duration : youtube.duration }
+
+    var isPlaying: Bool {
+        switch source {
+        case .local: local.isPlaying
+        case .watchPage: watch.isPlaying
+        case .embed: youtube.isPlaying
+        }
+    }
+
+    var currentTime: Double {
+        switch source {
+        case .local: local.currentTime
+        case .watchPage: watch.currentTime
+        case .embed: youtube.currentTime
+        }
+    }
+
+    var duration: Double {
+        switch source {
+        case .local: local.duration
+        case .watchPage: watch.duration
+        case .embed: youtube.duration
+        }
+    }
 
     init(downloads: DownloadManager) {
         self.downloads = downloads
         youtube.onEnded = { [weak self] in
-            guard let self, !isLocal else { return }
+            guard let self, source == .embed else { return }
             onEnded?()
         }
         youtube.onStartedPlaying = { [weak self] in
-            guard let self, !isLocal else { return }
+            guard let self, source == .embed else { return }
             onStartedPlaying?()
         }
         youtube.onProgress = { [weak self] time, duration in
-            guard let self, !isLocal else { return }
+            guard let self, source == .embed else { return }
+            onProgress?(time, duration)
+        }
+        youtube.onEmbedBlocked = { [weak self] videoID, userTriggeredPlay in
+            self?.fallBackToWatchPage(for: videoID, forceAutoplay: userTriggeredPlay)
+        }
+        watch.onEnded = { [weak self] in
+            guard let self, source == .watchPage else { return }
+            onEnded?()
+        }
+        watch.onStartedPlaying = { [weak self] in
+            guard let self, source == .watchPage else { return }
+            onStartedPlaying?()
+        }
+        watch.onProgress = { [weak self] time, duration in
+            guard let self, source == .watchPage else { return }
             onProgress?(time, duration)
         }
         local.onEnded = { [weak self] in
-            guard let self, isLocal else { return }
+            guard let self, source == .local else { return }
             onEnded?()
         }
         local.onStartedPlaying = { [weak self] in
-            guard let self, isLocal else { return }
+            guard let self, source == .local else { return }
             onStartedPlaying?()
         }
         local.onProgress = { [weak self] time, duration in
-            guard let self, isLocal else { return }
+            guard let self, source == .local else { return }
             onProgress?(time, duration)
         }
         local.onFailure = { [weak self] in self?.fallBackToYouTube() }
@@ -54,12 +100,23 @@ final class PlaybackPlayer {
     func load(videoID: String, startAt: Double?, autoplay: Bool) {
         self.videoID = videoID
         failedLocalURL = nil
+        requestedStartAt = startAt
+        requestedAutoplay = autoplay
         localFileURL = downloads.completedItem(for: videoID)?.fileURL
         if let localFileURL {
+            source = .local
             youtube.stop()
+            watch.stop()
             local.load(url: localFileURL, startAt: startAt, autoplay: autoplay)
-        } else {
+        } else if nonEmbeddableVideoIDs.contains(videoID) {
+            source = .watchPage
             local.stop()
+            youtube.stop()
+            watch.load(videoID: videoID, startAt: startAt, autoplay: autoplay)
+        } else {
+            source = .embed
+            local.stop()
+            watch.stop()
             youtube.load(videoID: videoID, startAt: startAt, autoplay: autoplay)
         }
     }
@@ -76,30 +133,94 @@ final class PlaybackPlayer {
         onSourceChanged?()
     }
 
+    func fallBackToWatchPage(for targetVideoID: String, forceAutoplay: Bool = false) {
+        nonEmbeddableVideoIDs.insert(targetVideoID)
+        guard videoID == targetVideoID, source == .embed else { return }
+        let position = youtube.currentTime > 0 ? youtube.currentTime : requestedStartAt
+        let autoplay = forceAutoplay || requestedAutoplay || youtube.isPlaying
+        requestedStartAt = position
+        requestedAutoplay = autoplay
+        source = .watchPage
+        youtube.stop()
+        watch.load(videoID: targetVideoID, startAt: position, autoplay: autoplay)
+    }
+
     private func fallBackToYouTube() {
         guard let videoID, isLocal else { return }
         let position = local.currentTime
         let autoplay = local.wantsToPlay
         failedLocalURL = localFileURL
         localFileURL = nil
+        requestedStartAt = position
+        requestedAutoplay = autoplay
         local.stop()
-        youtube.load(videoID: videoID, startAt: position, autoplay: autoplay)
+        if nonEmbeddableVideoIDs.contains(videoID) {
+            source = .watchPage
+            youtube.stop()
+            watch.load(videoID: videoID, startAt: position, autoplay: autoplay)
+        } else {
+            source = .embed
+            watch.stop()
+            youtube.load(videoID: videoID, startAt: position, autoplay: autoplay)
+        }
         onSourceChanged?()
     }
 
-    func play() { isLocal ? local.play() : youtube.play() }
-    func pause() { isLocal ? local.pause() : youtube.pause() }
+    func play() {
+        requestedAutoplay = true
+        switch source {
+        case .local: local.play()
+        case .watchPage: watch.play()
+        case .embed: youtube.play()
+        }
+    }
+
+    func pause() {
+        requestedAutoplay = false
+        switch source {
+        case .local: local.pause()
+        case .watchPage: watch.pause()
+        case .embed: youtube.pause()
+        }
+    }
+
     func togglePlayPause() { isPlaying ? pause() : play() }
-    func seek(to seconds: Double) { isLocal ? local.seek(to: seconds) : youtube.seek(to: seconds) }
-    func restart() { isLocal ? local.restart() : youtube.restart() }
-    func reload() { youtube.reload() }
+
+    func seek(to seconds: Double) {
+        requestedStartAt = seconds
+        requestedAutoplay = true
+        switch source {
+        case .local: local.seek(to: seconds)
+        case .watchPage: watch.seek(to: seconds)
+        case .embed: youtube.seek(to: seconds)
+        }
+    }
+
+    func restart() {
+        requestedStartAt = 0
+        requestedAutoplay = true
+        switch source {
+        case .local: local.restart()
+        case .watchPage: watch.restart()
+        case .embed: youtube.restart()
+        }
+    }
+
+    func reload() {
+        youtube.reload()
+        if isWatchPage { watch.reload() }
+    }
 
     func stop() {
         videoID = nil
         localFileURL = nil
         failedLocalURL = nil
+        requestedStartAt = nil
+        requestedAutoplay = false
+        source = .embed
         local.stop()
         youtube.stop()
+        watch.stop()
     }
 }
 

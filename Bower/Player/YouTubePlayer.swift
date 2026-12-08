@@ -21,10 +21,12 @@ final class YouTubePlayer: NSObject {
     @ObservationIgnored var onEnded: (() -> Void)?
     @ObservationIgnored var onStartedPlaying: (() -> Void)?
     @ObservationIgnored var onProgress: ((Double, Double) -> Void)?
+    @ObservationIgnored var onEmbedBlocked: ((String, Bool) -> Void)?
 
     @ObservationIgnored private var pendingLoad: (id: String, start: Double, autoplay: Bool)?
     @ObservationIgnored private var currentVideoID: String?
     @ObservationIgnored private var reportedPlaying = false
+    @ObservationIgnored private var hadCued = false
 
     var isPlaying: Bool { state == .playing || state == .buffering }
 
@@ -70,6 +72,7 @@ final class YouTubePlayer: NSObject {
     func load(videoID: String, startAt start: Double?, autoplay: Bool) {
         currentVideoID = videoID
         reportedPlaying = false
+        hadCued = false
         errorMessage = nil
         currentTime = start ?? 0
         let start = (start ?? 0).rounded(.down)
@@ -100,10 +103,11 @@ final class YouTubePlayer: NSObject {
         currentVideoID = nil
         pendingLoad = nil
         reportedPlaying = false
+        hadCued = false
         state = .unstarted
         currentTime = 0
         duration = 0
-        call("player && player.stopVideo()")
+        call("window.ltStop && ltStop()")
     }
 
     private func call(_ script: String) {
@@ -133,7 +137,9 @@ final class YouTubePlayer: NSObject {
             let value = message["state"] as? Int ?? -1
             state = State(rawValue: value) ?? .unstarted
             updateTime(message)
-            if state == .playing {
+            if state == .cued {
+                hadCued = true
+            } else if state == .playing {
                 errorMessage = nil
                 if !reportedPlaying {
                     reportedPlaying = true
@@ -152,7 +158,11 @@ final class YouTubePlayer: NSObject {
             case 5: "This video can't be played in the HTML5 player."
             case 100: "This video was removed or made private."
             case 101, 150: "The owner doesn't allow this video to be played outside YouTube."
+            case 152, 153: "This video can't be played in the embedded player."
             default: "Playback failed (error \(code))."
+            }
+            if let currentVideoID, code == 5 || code == 101 || (150...159).contains(code) {
+                onEmbedBlocked?(currentVideoID, hadCued)
             }
         default:
             break
@@ -178,6 +188,7 @@ final class YouTubePlayer: NSObject {
     <div id="player"></div>
     <script>
       var player = null;
+      var requestedVideoID = null;
       function post(m) { window.webkit.messageHandlers.lt.postMessage(m); }
       function snapshot(type, extra) {
         var m = { type: type };
@@ -196,7 +207,11 @@ final class YouTubePlayer: NSObject {
             onReady: function () { post({ type: 'ready' }); },
             onStateChange: function (e) { post(snapshot('state', { state: e.data })); },
             onApiChange: ltPickCaptions,
-            onError: function (e) { post(snapshot('error', { code: e.data })); }
+            onError: function (e) {
+              var m = snapshot('error', { code: e.data });
+              if (requestedVideoID) m.videoID = requestedVideoID;
+              post(m);
+            }
           }
         });
       }
@@ -216,9 +231,14 @@ final class YouTubePlayer: NSObject {
       }
       function ltLoad(id, start, autoplay) {
         if (!player) return;
+        requestedVideoID = id;
         captionsPicked = false;
         var args = { videoId: id, startSeconds: start };
         if (autoplay) player.loadVideoById(args); else player.cueVideoById(args);
+      }
+      function ltStop() {
+        requestedVideoID = null;
+        if (player && player.stopVideo) player.stopVideo();
       }
       setInterval(function () {
         if (player && player.getPlayerState && player.getPlayerState() === 1) post(snapshot('time', {}));

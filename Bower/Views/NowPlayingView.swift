@@ -1,6 +1,7 @@
 import AppKit
 import AVKit
 import SwiftUI
+import WebKit
 
 struct NowPlayingView: View {
     @Environment(AppModel.self) private var app
@@ -14,8 +15,17 @@ struct NowPlayingView: View {
                         Group {
                             if let localPlayer = playback.player.localAVPlayer {
                                 LocalPlayerSurface(player: localPlayer)
+                            } else if playback.player.isWatchPage {
+                                WebViewSurface(webView: playback.player.watch.webView)
+                                    .overlay {
+                                        if playback.player.watch.isLoading {
+                                            ProgressView()
+                                                .controlSize(.regular)
+                                                .allowsHitTesting(false)
+                                        }
+                                    }
                             } else {
-                                PlayerSurface(player: playback.player.youtube)
+                                WebViewSurface(webView: playback.player.youtube.webView)
                             }
                         }
                             .aspectRatio(16 / 9, contentMode: .fit)
@@ -334,10 +344,10 @@ private struct LocalPlayerSurface: NSViewRepresentable {
     }
 }
 
-/// Hosts the player's single WKWebView. SwiftUI may rebuild this container;
-/// the web view itself (and whatever is playing) survives.
-struct PlayerSurface: NSViewRepresentable {
-    let player: YouTubePlayer
+/// Hosts one of the player's WKWebViews. SwiftUI may rebuild this container
+/// or switch between embed and watch-page web views; each web view itself survives.
+private struct WebViewSurface: NSViewRepresentable {
+    let webView: WKWebView
 
     func makeNSView(context: Context) -> NSView {
         let container = NSView()
@@ -348,15 +358,21 @@ struct PlayerSurface: NSViewRepresentable {
     }
 
     func updateNSView(_ container: NSView, context: Context) {
-        if player.webView.superview !== container { attach(to: container) }
+        if webView.superview !== container || container.subviews.count != 1 {
+            attach(to: container)
+        }
     }
 
     private func attach(to container: NSView) {
-        let webView = player.webView
-        webView.removeFromSuperview()
-        webView.frame = container.bounds
-        webView.autoresizingMask = [.width, .height]
-        container.addSubview(webView)
+        for subview in container.subviews where subview !== webView {
+            subview.removeFromSuperview()
+        }
+        if webView.superview !== container {
+            webView.removeFromSuperview()
+            webView.frame = container.bounds
+            webView.autoresizingMask = [.width, .height]
+            container.addSubview(webView)
+        }
     }
 }
 
