@@ -18,6 +18,7 @@ nonisolated struct PlaylistSnapshot: Sendable {
     var id: String
     var title: String
     var videos: [Video]
+    var hasMore = false
 }
 
 nonisolated struct PlayerInfo: Sendable {
@@ -74,8 +75,27 @@ nonisolated final class InnerTubeClient: Sendable {
     private static let origin = "https://www.youtube.com"
     private static let clientVersion = "2.20251001.01.00"
 
-    /// Upper bound on stored videos per source.
-    static let videoCap = 500
+    /// Maximum videos fetched on a source's first sync.
+    static let initialVideoCap = 500
+
+    nonisolated enum FetchMode: Sendable {
+        /// Reads only the first page (used for download URL queueing and
+        /// empty OPML channel quick-refresh).
+        case firstPage
+        /// First sync: follows continuations up to `initialVideoCap`.
+        case initial
+        /// Incremental channel refresh: starts at page 1 and keeps paging
+        /// only while no video overlaps `existingIDs`, bounded by
+        /// `initialVideoCap`.
+        case newOnly(existingIDs: Set<String>)
+        /// Full reload / initially-capped playlist refresh: pages until every
+        /// ID in `existingIDs` is covered (with a floor of `initialVideoCap`)
+        /// and trims any older untracked tail beyond the last known video.
+        case coverExisting(existingIDs: Set<String>)
+        /// Follows every continuation to the end with no cap (playlists that
+        /// were not truncated on first sync).
+        case all
+    }
 
     private let session: URLSession
 
@@ -153,25 +173,19 @@ nonisolated final class InnerTubeClient: Sendable {
         return id
     }
 
-    /// The channel's Videos tab, newest first. `fullHistory` follows
-    /// continuations up to the cap; otherwise only the first page is read.
+    /// The channel's Videos tab, newest first.
     @concurrent
-    func channel(id: String, fullHistory: Bool) async throws -> ChannelSnapshot {
+    func channel(id: String, mode: FetchMode) async throws -> ChannelSnapshot {
         let (json, metadata) = try await channelVideosTab(id: id)
-
-        var page = InnerTubeParser.page(from: json)
-        var videos = page.videos
-        while fullHistory, videos.count < Self.videoCap, let token = page.continuation {
-            page = InnerTubeParser.page(from: try await post("browse", body: ["continuation": token]))
-            if page.videos.isEmpty { break }
-            videos.append(contentsOf: page.videos)
+        let result = try await Self.paginate(firstPage: InnerTubeParser.page(from: json), mode: mode) { token in
+            InnerTubeParser.page(from: try await self.post("browse", body: ["continuation": token]))
         }
 
         return ChannelSnapshot(
             id: metadata["externalId"] as? String ?? id,
             title: metadata["title"] as? String ?? "",
             avatarURL: Self.avatarURL(metadata),
-            videos: Self.unique(videos)
+            videos: result.videos
         )
     }
 
@@ -197,7 +211,7 @@ nonisolated final class InnerTubeClient: Sendable {
     // MARK: Playlists
 
     @concurrent
-    func playlist(id: String, fullHistory: Bool) async throws -> PlaylistSnapshot {
+    func playlist(id: String, mode: FetchMode) async throws -> PlaylistSnapshot {
         let json = try await post("browse", body: ["browseId": "VL\(id)"])
 
         let title = JSONNode.string(JSONNode.first("playlistMetadataRenderer", in: json), "title")
@@ -209,20 +223,86 @@ nonisolated final class InnerTubeClient: Sendable {
             throw YouTubeError("This playlist doesn't exist or is private.")
         }
 
-        var page = InnerTubeParser.page(from: json)
-        var videos = page.videos
-        while fullHistory, videos.count < Self.videoCap, let token = page.continuation {
-            page = InnerTubeParser.page(from: try await post("browse", body: ["continuation": token]))
-            if page.videos.isEmpty { break }
-            videos.append(contentsOf: page.videos)
+        let result = try await Self.paginate(firstPage: InnerTubeParser.page(from: json), mode: mode) { token in
+            InnerTubeParser.page(from: try await self.post("browse", body: ["continuation": token]))
         }
 
-        return PlaylistSnapshot(id: id, title: title, videos: Self.unique(videos))
+        return PlaylistSnapshot(id: id, title: title, videos: result.videos, hasMore: result.hasMore)
     }
 
-    private static func unique(_ videos: [Video]) -> [Video] {
+    static func paginate(
+        firstPage: InnerTubeParser.Page,
+        mode: FetchMode,
+        cap: Int = initialVideoCap,
+        fetchNext: (String) async throws -> InnerTubeParser.Page
+    ) async throws -> (videos: [Video], hasMore: Bool) {
+        var page = firstPage
         var seen = Set<String>()
-        return Array(videos.filter { seen.insert($0.id).inserted }.prefix(videoCap))
+        var videos: [Video] = []
+
+        func accept(_ batch: [Video]) -> [Video] {
+            let fresh = batch.filter { seen.insert($0.id).inserted }
+            videos.append(contentsOf: fresh)
+            return fresh
+        }
+
+        var lastBatch = accept(page.videos)
+
+        switch mode {
+        case .firstPage:
+            return (videos, page.continuation != nil)
+
+        case .initial:
+            while videos.count < cap, let token = page.continuation {
+                page = try await fetchNext(token)
+                lastBatch = accept(page.videos)
+                if lastBatch.isEmpty { break }
+            }
+            let hasMore = videos.count > cap || (page.continuation != nil && !lastBatch.isEmpty)
+            return (Array(videos.prefix(cap)), hasMore)
+
+        case .newOnly(let existingIDs):
+            if existingIDs.isEmpty {
+                return (videos, page.continuation != nil)
+            }
+            while !lastBatch.contains(where: { existingIDs.contains($0.id) }),
+                  videos.count < cap,
+                  let token = page.continuation {
+                page = try await fetchNext(token)
+                lastBatch = accept(page.videos)
+                if lastBatch.isEmpty { break }
+            }
+            return (videos, page.continuation != nil)
+
+        case .coverExisting(let existingIDs):
+            var remaining = existingIDs
+            for video in lastBatch { remaining.remove(video.id) }
+            let floorCount = max(cap, existingIDs.count)
+
+            while let token = page.continuation {
+                if remaining.isEmpty && videos.count >= cap { break }
+                let batchHadKnown = lastBatch.contains { existingIDs.contains($0.id) }
+                if videos.count >= floorCount && !batchHadKnown { break }
+                page = try await fetchNext(token)
+                lastBatch = accept(page.videos)
+                if lastBatch.isEmpty { break }
+                for video in lastBatch { remaining.remove(video.id) }
+            }
+
+            let keepCount = videos.lastIndex(where: { existingIDs.contains($0.id) })
+                .map { max(cap, $0 + 1) } ?? cap
+            let trimmed = Array(videos.prefix(keepCount))
+            let hasMore = videos.count > trimmed.count || (page.continuation != nil && !lastBatch.isEmpty)
+            return (trimmed, hasMore)
+
+        case .all:
+            while let token = page.continuation {
+                page = try await fetchNext(token)
+                lastBatch = accept(page.videos)
+                if lastBatch.isEmpty { break }
+            }
+            return (videos, false)
+        }
     }
 
     // MARK: Search

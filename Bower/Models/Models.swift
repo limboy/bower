@@ -31,6 +31,10 @@ nonisolated struct Source: Codable, Hashable, Identifiable, Sendable {
     var thumbnail: String?
     var lastUpdated: Double
     var items: [Video]
+    /// True when a playlist's first sync stopped at the initial 500-video cap
+    /// while YouTube still had more items. Optional so existing library files
+    /// decode without migration.
+    var isInitiallyCapped: Bool? = nil
 
     static func browserURL(kind: SourceKind, id: String) -> URL {
         switch kind {

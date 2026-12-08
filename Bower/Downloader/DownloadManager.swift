@@ -160,7 +160,7 @@ final class DownloadManager {
             let details = try await InnerTubeClient.shared.video(id: videoID)
             enqueue(video: details.video, quality: quality)
         case .playlist(let listID):
-            let snapshot = try await InnerTubeClient.shared.playlist(id: listID, fullHistory: false)
+            let snapshot = try await InnerTubeClient.shared.playlist(id: listID, mode: .firstPage)
             guard !snapshot.videos.isEmpty else {
                 throw YouTubeError("No videos found in that playlist.")
             }

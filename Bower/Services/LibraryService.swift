@@ -70,10 +70,21 @@ final class LibraryService {
                     while running < Self.maxConcurrent, let ref = pending.popFirst() {
                         running += 1
                         refreshingRefs.insert(ref)
-                        let existingThumbnail = store.source(ref)?.thumbnail
+                        let existing = store.source(ref)
+                        let existingThumbnail = existing?.thumbnail
+                        let existingIDs = Set(existing?.items.map(\.id) ?? [])
+                        let isInitiallyCapped = existing.map {
+                            $0.isInitiallyCapped ?? ($0.items.count >= InnerTubeClient.initialVideoCap)
+                        } ?? false
                         group.addTask {
                             do {
-                                return (ref, .success(try await Self.fetch(ref, full: full, existingThumbnail: existingThumbnail)))
+                                return (ref, .success(try await Self.fetch(
+                                    ref,
+                                    full: full,
+                                    existingThumbnail: existingThumbnail,
+                                    existingIDs: existingIDs,
+                                    isInitiallyCapped: isInitiallyCapped
+                                )))
                             } catch {
                                 return (ref, .failure(error))
                             }
@@ -97,15 +108,33 @@ final class LibraryService {
     }
 
     @concurrent
-    private static func fetch(_ ref: SourceRef, full: Bool, existingThumbnail: String?) async throws -> Fetched {
+    private static func fetch(
+        _ ref: SourceRef,
+        full: Bool,
+        existingThumbnail: String?,
+        existingIDs: Set<String>,
+        isInitiallyCapped: Bool
+    ) async throws -> Fetched {
         let client = InnerTubeClient.shared
         switch ref.type {
         case .playlist:
             // Always read whole: playlists usually grow at the end and lose
             // videos anywhere, which the first page alone can't show.
-            return .playlist(try await client.playlist(id: ref.id, fullHistory: true))
+            let mode: InnerTubeClient.FetchMode = if existingIDs.isEmpty {
+                .initial
+            } else if isInitiallyCapped {
+                .coverExisting(existingIDs: existingIDs)
+            } else {
+                .all
+            }
+            return .playlist(try await client.playlist(id: ref.id, mode: mode))
         case .channel:
-            let snapshot = try await client.channel(id: ref.id, fullHistory: full)
+            let mode: InnerTubeClient.FetchMode = if full {
+                existingIDs.isEmpty ? .initial : .coverExisting(existingIDs: existingIDs)
+            } else {
+                existingIDs.isEmpty ? .firstPage : .newOnly(existingIDs: existingIDs)
+            }
+            let snapshot = try await client.channel(id: ref.id, mode: mode)
             let avatar = await AvatarCache.ensure(channelID: snapshot.id, remoteURL: snapshot.avatarURL, existing: existingThumbnail)
             return .channel(snapshot, avatar: avatar)
         }
@@ -129,14 +158,19 @@ final class LibraryService {
         let updated = fresh.map { Self.refreshed(stored[$0.id], with: $0) }
         if full || ref.type == .playlist {
             // A whole list was read, so YouTube's order and removals win.
-            if !updated.isEmpty { source.items = updated }
+            if !updated.isEmpty {
+                source.items = updated
+                if case .playlist(let snapshot) = fetched {
+                    source.isInitiallyCapped = snapshot.hasMore
+                }
+            }
         } else {
-            // Only a channel's newest page was read: new videos go on top and
-            // the rest stay, with whatever the page says about them now.
+            // Only a channel's new pages were read: new videos go on top and
+            // older stored videos remain without re-trimming to the initial cap.
             let byID = Dictionary(updated.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             let added = updated.filter { stored[$0.id] == nil }
             let kept = source.items.map { byID[$0.id] ?? $0 }
-            source.items = Array((added + kept).prefix(InnerTubeClient.videoCap))
+            source.items = added + kept
         }
         source.lastUpdated = nowMilliseconds()
         store.upsert(source, kind: ref.type)
@@ -204,9 +238,10 @@ final class LibraryService {
         if let existing = store.source(SourceRef(type: .playlist, id: id)) {
             throw YouTubeError("“\(existing.title)” is already in your library.")
         }
-        let snapshot = try await InnerTubeClient.shared.playlist(id: id, fullHistory: true)
+        let snapshot = try await InnerTubeClient.shared.playlist(id: id, mode: .initial)
         store.upsert(Source(id: id, title: snapshot.title, thumbnail: snapshot.videos.first?.thumbnail,
-                            lastUpdated: nowMilliseconds(), items: snapshot.videos), kind: .playlist)
+                            lastUpdated: nowMilliseconds(), items: snapshot.videos,
+                            isInitiallyCapped: snapshot.hasMore), kind: .playlist)
         return Added(selection: .playlist(id))
     }
 
@@ -214,7 +249,7 @@ final class LibraryService {
         if let existing = store.source(SourceRef(type: .channel, id: id)) {
             throw YouTubeError("“\(existing.title)” is already in your library.")
         }
-        let snapshot = try await InnerTubeClient.shared.channel(id: id, fullHistory: true)
+        let snapshot = try await InnerTubeClient.shared.channel(id: id, mode: .initial)
         let avatar = await AvatarCache.ensure(channelID: snapshot.id, remoteURL: snapshot.avatarURL, existing: nil)
         store.upsert(Source(id: snapshot.id, title: snapshot.title, thumbnail: avatar,
                             lastUpdated: nowMilliseconds(), items: snapshot.videos), kind: .channel)
