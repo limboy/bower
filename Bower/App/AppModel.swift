@@ -8,6 +8,30 @@ enum ActiveSheet: String, Identifiable {
     var id: String { rawValue }
 }
 
+/// Where a channel or playlist was opened from, for Back to return to.
+final class NavigationOrigin {
+    let selection: LibrarySelection
+    let isPlayerVisible: Bool
+    /// `PlaybackModel.queueGeneration` at the time.
+    let queueGeneration: Int
+    /// Where Back led from there in turn, when that was a library list.
+    let previous: NavigationOrigin?
+
+    init(selection: LibrarySelection, isPlayerVisible: Bool, queueGeneration: Int, previous: NavigationOrigin?) {
+        self.selection = selection
+        self.isPlayerVisible = isPlayerVisible
+        self.queueGeneration = queueGeneration
+        self.previous = previous
+    }
+}
+
+/// A channel or playlist opened on top of the YouTube page's search.
+struct PreviewPage {
+    let preview: SourcePreview
+    /// Nil when Back just uncovers what is below on the YouTube page.
+    var origin: NavigationOrigin?
+}
+
 @Observable
 final class AppModel {
     let store: LibraryStore
@@ -18,7 +42,12 @@ final class AppModel {
 
     /// Channels and playlists opened on top of the YouTube page's search,
     /// most recent last; empty shows the search itself.
-    private(set) var youtubePath: [SourcePreview] = []
+    private(set) var youtubePath: [PreviewPage] = []
+    /// Where the library list on show was opened from, when that was by
+    /// following a link to it.
+    private var libraryOrigin: NavigationOrigin?
+    /// Set while following a link or going back, which keep the origins.
+    @ObservationIgnored private var isNavigating = false
     /// Sources being added from a preview, for their buttons' progress.
     private(set) var addingRefs: Set<SourceRef> = []
 
@@ -27,6 +56,12 @@ final class AppModel {
     var selection: LibrarySelection? = .latest {
         didSet {
             guard selection != oldValue else { return }
+            // Picking another list starts afresh: Back no longer leads to
+            // where things were opened from before.
+            if !isNavigating {
+                libraryOrigin = nil
+                for index in youtubePath.indices { youtubePath[index].origin = nil }
+            }
             reloadDisplayed()
             if !keepPlayerVisibleOnSelectionChange {
                 isPlayerVisible = false
@@ -182,38 +217,89 @@ final class AppModel {
     }
 
     /// The channel or playlist the YouTube page shows, if any.
-    var currentPreview: SourcePreview? { youtubePath.last }
+    var currentPreview: SourcePreview? { youtubePath.last?.preview }
 
     /// Opens a channel or playlist: the library's own list when it's there,
     /// otherwise a preview on the YouTube page to look through before adding.
+    /// Either way Back returns to where it was opened from.
     func openSource(_ ref: SourceRef, seed: SourceSearchResult? = nil) {
-        if store.source(ref) != nil {
-            selection = LibrarySelection(ref)
-            isPlayerVisible = false
+        let isInLibrary = store.source(ref) != nil
+        let target: LibrarySelection = isInLibrary ? LibrarySelection(ref) : .youtube
+        // Already there.
+        if !isPlayerVisible, selection == target, isInLibrary || currentPreview?.ref == ref { return }
+
+        let origin = selection.map {
+            NavigationOrigin(selection: $0, isPlayerVisible: isPlayerVisible,
+                             queueGeneration: playback.queueGeneration, previous: libraryOrigin)
+        }
+        navigate(to: target)
+        isPlayerVisible = false
+        guard !isInLibrary else {
+            libraryOrigin = origin
             return
         }
-        selection = .youtube
-        isPlayerVisible = false
-        if currentPreview?.ref != ref {
-            let preview = SourcePreview(ref: ref, seed: seed)
+        libraryOrigin = nil
+        let preview: SourcePreview
+        if let currentPreview, currentPreview.ref == ref {
+            preview = currentPreview
+        } else {
+            preview = SourcePreview(ref: ref, seed: seed)
             preview.onVideosChanged = { [weak self, weak preview] appended in
                 guard let self, let preview else { return }
                 previewVideosChanged(preview, appended: appended)
             }
-            youtubePath.append(preview)
-            reloadDisplayed()
-            preview.loadIfNeeded()
         }
-    }
-
-    /// Steps back from a preview towards the YouTube page's search.
-    func youtubeBack() {
-        guard !youtubePath.isEmpty else { return }
-        youtubePath.removeLast()
+        youtubePath.append(PreviewPage(preview: preview, origin: origin))
         reloadDisplayed()
+        preview.loadIfNeeded()
     }
 
-    var canGoBackInYouTube: Bool { selection == .youtube && !youtubePath.isEmpty }
+    private func navigate(to selection: LibrarySelection) {
+        isNavigating = true
+        self.selection = selection
+        isNavigating = false
+    }
+
+    /// Where Back leads from the list on show, if it was opened from
+    /// somewhere that still exists.
+    private var backOrigin: NavigationOrigin? {
+        let origin = selection == .youtube ? youtubePath.last?.origin : libraryOrigin
+        return origin.flatMap { store.isMissing($0.selection) ? nil : $0 }
+    }
+
+    /// Whether going back to `origin` shows the player: not once something
+    /// else was played, which would be a different video than the one left.
+    private func returnsToPlayer(_ origin: NavigationOrigin) -> Bool {
+        origin.isPlayerVisible && origin.queueGeneration == playback.queueGeneration
+    }
+
+    var canGoBack: Bool { backOrigin != nil || (selection == .youtube && !youtubePath.isEmpty) }
+
+    /// Goes back from a channel or playlist to where it was opened from, or
+    /// failing that towards the YouTube page's search.
+    func goBack() {
+        guard canGoBack else { return }
+        let origin = backOrigin
+        if selection == .youtube { youtubePath.removeLast() }
+        if let origin {
+            navigate(to: origin.selection)
+            libraryOrigin = origin.previous
+        }
+        reloadDisplayed()
+        if let origin, returnsToPlayer(origin) { isPlayerVisible = true }
+    }
+
+    /// What Back leads to, by name.
+    var backTitle: String {
+        if let origin = backOrigin {
+            if returnsToPlayer(origin), let video = playback.current { return video.title }
+            if origin.selection != .youtube { return store.title(for: origin.selection) }
+        }
+        // The page below on the YouTube page, or the one a library list was
+        // opened from.
+        let below = selection == .youtube ? youtubePath.dropLast().last : youtubePath.last
+        return below?.preview.title.nilIfEmpty ?? "Search"
+    }
 
     /// Adds a previewed channel or playlist to the library and stays on the
     /// page, which then shows it as added.
@@ -264,6 +350,53 @@ final class AppModel {
         play(first)
     }
 
+    // MARK: Related videos
+
+    /// Whether related videos are shown under the player, for whichever video
+    /// is playing, until they are put away again.
+    private(set) var showsRelated = false
+    private(set) var related: RelatedVideos?
+    /// What was found for videos played since the row was opened, so going
+    /// back to one shows the same videos again.
+    @ObservationIgnored private var relatedByID: [String: RelatedVideos] = [:]
+
+    /// Shows videos related to the one playing under the player, or puts them
+    /// away again.
+    func toggleRelated() {
+        guard playback.current != nil else { return }
+        if isPlayerVisible, showsRelated {
+            closeRelated()
+            return
+        }
+        if !isPlayerVisible { showPlayer() }
+        showsRelated = true
+        updateRelated()
+    }
+
+    func closeRelated() {
+        showsRelated = false
+        related = nil
+        relatedByID = [:]
+    }
+
+    /// Keeps the related videos those of the playing video. Nothing is
+    /// fetched while the player is out of sight.
+    func updateRelated() {
+        guard showsRelated, isPlayerVisible, let video = playback.current else { return }
+        if related?.seed.id != video.id {
+            let found = relatedByID[video.id] ?? RelatedVideos(seed: video)
+            relatedByID[video.id] = found
+            related = found
+        }
+        related?.loadIfNeeded()
+    }
+
+    /// Plays a related video, leaving the list and the place in it alone.
+    func playRelated(_ video: Video) {
+        guard video.id != playback.current?.id else { return }
+        playback.playDetour(video)
+    }
+
     func showPlayer() {
         guard playback.current != nil else { return }
         if let context = playback.queueContext, context != selection {
@@ -286,7 +419,8 @@ final class AppModel {
 
     var playingSourceRef: SourceRef? {
         guard let current = playback.current else { return nil }
-        return store.sourceRef(for: current, context: playback.queueContext)
+        // A detour didn't come from the queue's channel or playlist.
+        return store.sourceRef(for: current, context: playback.isOnDetour ? nil : playback.queueContext)
     }
 
     func revealPlayingSourceInSidebar() {

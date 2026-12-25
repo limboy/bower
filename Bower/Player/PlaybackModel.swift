@@ -13,6 +13,12 @@ final class PlaybackModel {
         didSet { cachedOrder = nil }
     }
     private(set) var queueContext: LibrarySelection?
+    /// Counts the times a list was started, telling one queue from the next.
+    @ObservationIgnored private(set) var queueGeneration = 0
+    /// While a video from outside the queue plays (see `playDetour`), the
+    /// videos that led to it: the queue's, then any others from outside it.
+    private var detourPath: [Video] = []
+    var isOnDetour: Bool { !detourPath.isEmpty }
 
     var shuffle = false {
         didSet { if shuffle != oldValue { rebuildShuffleOrder() } }
@@ -52,11 +58,25 @@ final class PlaybackModel {
         let contextChanged = queueContext != context
         queue = list
         queueContext = context
+        queueGeneration += 1
         if shuffle && (contextChanged || !shuffledIDs.contains(video.id)) {
             current = video
             rebuildShuffleOrder()
         }
         start(video, autoplay: autoplay)
+    }
+
+    /// Plays a video that isn't part of the queue, such as a related one,
+    /// without losing the place in it: Next carries on after the video that
+    /// was playing, and Previous returns to it, one detour at a time.
+    func playDetour(_ video: Video) {
+        var path: [Video] = []
+        if let current, !queue.contains(where: { $0.id == video.id }) {
+            path = detourPath + [current]
+            // One already on the way here is a step back, not a further one.
+            if let index = path.firstIndex(where: { $0.id == video.id }) { path.removeSubrange(index...) }
+        }
+        start(video, autoplay: true, detourPath: path)
     }
 
     /// Keeps the queue in step when the library behind it changes.
@@ -72,9 +92,10 @@ final class PlaybackModel {
         }
     }
 
-    private func start(_ video: Video, autoplay: Bool) {
+    private func start(_ video: Video, autoplay: Bool, detourPath: [Video] = []) {
         let resume = positions.position(for: video.id)
         current = video
+        self.detourPath = detourPath
         player.load(videoID: video.id, startAt: resume, autoplay: autoplay)
         inspect(video.id, autoplay: autoplay)
     }
@@ -125,6 +146,8 @@ final class PlaybackModel {
     func previous() {
         if player.currentTime > 5 {
             player.seek(to: 0)
+        } else if let index = detourPath.lastIndex(where: { !skips($0) }), index > 0 {
+            start(detourPath[index], autoplay: true, detourPath: Array(detourPath[..<index]))
         } else if let video = previousVideo() {
             start(video, autoplay: true)
         }
@@ -158,7 +181,7 @@ final class PlaybackModel {
     private func nextVideo(wrapping: Bool) -> Video? {
         let list = order
         guard !list.isEmpty else { return nil }
-        let index = current.flatMap { video in list.firstIndex { $0.id == video.id } } ?? -1
+        let index = placeInQueue.flatMap { id in list.firstIndex { $0.id == id } } ?? -1
         if let found = list[(index + 1)...].first(where: { !skips($0) }) { return found }
         guard wrapping, loopMode == .all else { return nil }
         return list.first { !skips($0) && $0.id != current?.id }
@@ -166,9 +189,13 @@ final class PlaybackModel {
 
     private func previousVideo() -> Video? {
         let list = order
-        guard let current, let index = list.firstIndex(where: { $0.id == current.id }), index > 0 else { return nil }
-        return list[..<index].last { !skips($0) }
+        guard let placeInQueue, let index = list.firstIndex(where: { $0.id == placeInQueue }) else { return nil }
+        // From a detour, the video it started from is the previous one.
+        return list[..<(isOnDetour ? index + 1 : index)].last { !skips($0) }
     }
+
+    /// The queue's video that playback is at, or left for a detour.
+    private var placeInQueue: String? { (detourPath.first ?? current)?.id }
 
     /// Hidden videos are passed over, except when playing the Hidden list.
     private func skips(_ video: Video) -> Bool {
@@ -181,9 +208,9 @@ final class PlaybackModel {
             return
         }
         var ids = queue.map(\.id).shuffled()
-        if let current, let index = ids.firstIndex(of: current.id) {
+        if let placeInQueue, let index = ids.firstIndex(of: placeInQueue) {
             ids.remove(at: index)
-            ids.insert(current.id, at: 0)
+            ids.insert(placeInQueue, at: 0)
         }
         shuffledIDs = ids
     }
@@ -201,7 +228,7 @@ final class PlaybackModel {
     }
 
     private func startedPlaying() {
-        guard let current, queueContext != .history else { return }
+        guard let current, queueContext != .history || isOnDetour else { return }
         store.recordWatch(current)
     }
 

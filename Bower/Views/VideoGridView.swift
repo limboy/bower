@@ -118,6 +118,8 @@ struct VideoCard<MenuContent: View>: View {
     let video: Video
     let showsSource: Bool
     var downloadItem: DownloadItem? = nil
+    /// Plays the card's video when it isn't from the selected list.
+    var onPlay: (() -> Void)? = nil
     @ViewBuilder var contextMenuContent: () -> MenuContent
 
     @State private var isHovering = false
@@ -244,6 +246,8 @@ struct VideoCard<MenuContent: View>: View {
     private func activate() {
         if app.playback.current?.id == video.id {
             app.showPlayer()
+        } else if let onPlay {
+            onPlay()
         } else {
             app.play(video)
         }
@@ -369,10 +373,12 @@ struct VideoContextMenu: View {
     @Environment(AppModel.self) private var app
     let video: Video
     var downloadItem: DownloadItem? = nil
+    /// Plays the video when it isn't from the selected list.
+    var onPlay: (() -> Void)? = nil
 
     var body: some View {
         let isBookmarked = app.store.isBookmarked(video.id)
-        Button("Play") { app.play(video) }
+        Button("Play") { if let onPlay { onPlay() } else { app.play(video) } }
         if let channelID = video.channelID, app.currentPreview?.ref.id != channelID || app.selection != .youtube {
             Button("Go to Channel") { app.openSource(SourceRef(type: .channel, id: channelID)) }
         }

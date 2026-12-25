@@ -148,7 +148,10 @@ nonisolated enum InnerTubeParser {
         JSONNode.all("metadataParts", in: lockup["metadata"] ?? [:], into: &parts)
         outer: for case let list as [Any] in parts {
             for part in list {
-                if let text = JSONNode.text(JSONNode.value(part, "text")), let date = RelativeTime.parse(text) {
+                // Related videos abbreviate the text ("9y ago") and spell it
+                // out only in the accessibility label.
+                let texts = [JSONNode.text(JSONNode.value(part, "text")), JSONNode.string(part, "accessibilityLabel")]
+                if let date = texts.lazy.compactMap({ $0 }).compactMap(RelativeTime.parse).first {
                     publishedAt = date
                     break outer
                 }
@@ -186,6 +189,15 @@ nonisolated enum InnerTubeParser {
         }
         page.continuation = firstContinuation(in: json)
         return page
+    }
+
+    /// The videos beside a watch page's player, in a `next` response (first
+    /// page or continuation). The rest of the response has continuations of
+    /// its own (comments, panels), so only the related list is looked at.
+    static func relatedPage(from json: Any) -> Page {
+        let list = JSONNode.value(json, "contents", "twoColumnWatchNextResults", "secondaryResults")
+            ?? JSONNode.value(json, "onResponseReceivedEndpoints")
+        return list.map(videoSearchPage(from:)) ?? Page()
     }
 
     /// Channels (`channelRenderer`) or playlists (`lockupViewModel` of type

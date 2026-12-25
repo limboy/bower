@@ -5,42 +5,58 @@ import WebKit
 
 struct NowPlayingView: View {
     @Environment(AppModel.self) private var app
+    private static let relatedID = "related"
 
     var body: some View {
         let playback = app.playback
         Group {
             if let video = playback.current {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        Group {
-                            if let localPlayer = playback.player.localAVPlayer {
-                                LocalPlayerSurface(player: localPlayer)
-                            } else if playback.player.isWatchPage {
-                                WebViewSurface(webView: playback.player.watch.webView)
-                                    .overlay {
-                                        if playback.player.watch.isLoading {
-                                            ProgressView()
-                                                .controlSize(.regular)
-                                                .allowsHitTesting(false)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            Group {
+                                if let localPlayer = playback.player.localAVPlayer {
+                                    LocalPlayerSurface(player: localPlayer)
+                                } else if playback.player.isWatchPage {
+                                    WebViewSurface(webView: playback.player.watch.webView)
+                                        .overlay {
+                                            if playback.player.watch.isLoading {
+                                                ProgressView()
+                                                    .controlSize(.regular)
+                                                    .allowsHitTesting(false)
+                                            }
                                         }
-                                    }
-                            } else {
-                                WebViewSurface(webView: playback.player.youtube.webView)
+                                } else {
+                                    WebViewSurface(webView: playback.player.youtube.webView)
+                                }
                             }
+                                .aspectRatio(16 / 9, contentMode: .fit)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+
+                            VideoHeader(video: video)
+
+                            if let related = app.related {
+                                VStack {
+                                    RelatedVideosShelf(related: related)
+                                        .id(ObjectIdentifier(related))
+                                }
+                                .id(Self.relatedID)
+                            }
+
+                            Divider()
+
+                            DescriptionSection()
                         }
-                            .aspectRatio(16 / 9, contentMode: .fit)
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
-
-                        VideoHeader(video: video)
-
-                        Divider()
-
-                        DescriptionSection()
+                        .padding(24)
+                        .frame(maxWidth: 1280)
+                        .frame(maxWidth: .infinity)
                     }
-                    .padding(24)
-                    .frame(maxWidth: 1280)
-                    .frame(maxWidth: .infinity)
+                    // The player can fill the window, leaving the row below it.
+                    .onChange(of: app.showsRelated) { _, shows in
+                        guard shows else { return }
+                        withAnimation(.snappy) { proxy.scrollTo(Self.relatedID, anchor: .bottom) }
+                    }
                 }
             } else {
                 emptyState
@@ -184,6 +200,15 @@ private struct VideoHeader: View {
                 .fixedSize()
 
                 Spacer()
+
+                Button {
+                    withAnimation(.snappy(duration: 0.25)) { app.toggleRelated() }
+                } label: {
+                    Label("More Like This", systemImage: app.showsRelated
+                          ? "sparkles.rectangle.stack.fill" : "sparkles.rectangle.stack")
+                }
+                .help(app.showsRelated ? "Hide Related Videos (⌘L)"
+                                               : "More Like This — show related videos from YouTube (⌘L)")
 
                 Button {
                     app.store.toggleBookmark(video)

@@ -31,13 +31,13 @@ struct ContentView: View {
                 }
             }
             .toolbar {
-                if app.isPlayerVisible || app.canGoBackInYouTube {
+                if app.isPlayerVisible || app.canGoBack {
                     ToolbarItem(placement: .navigation) {
                         Button {
                             if app.isPlayerVisible {
                                 withAnimation(.snappy(duration: 0.25)) { app.isPlayerVisible = false }
                             } else {
-                                app.youtubeBack()
+                                app.goBack()
                             }
                         } label: {
                             Label("Back", systemImage: "chevron.left")
@@ -90,6 +90,8 @@ struct ContentView: View {
         .onChange(of: app.store.contentRevision) { app.libraryChanged() }
         .onChange(of: app.store.userRevision) { app.userDataChanged() }
         .onChange(of: app.downloads.revision) { app.downloadsChanged() }
+        .onChange(of: app.playback.current?.id) { app.updateRelated() }
+        .onChange(of: app.isPlayerVisible) { app.updateRelated() }
         .onChange(of: activeState) { _, state in
             if state == .key { app.library.refreshIfStale() }
         }
@@ -144,10 +146,7 @@ struct ContentView: View {
     }
 
     private var backHelp: String {
-        if app.isPlayerVisible { return "Back to \(app.displayedTitle)" }
-        let path = app.youtubePath
-        let previous = path.count >= 2 ? path[path.count - 2].title : "Search"
-        return "Back to \(previous.isEmpty ? "Search" : previous)"
+        "Back to \(app.isPlayerVisible ? app.displayedTitle : app.backTitle)"
     }
 
     private var refreshFailureTitle: String {

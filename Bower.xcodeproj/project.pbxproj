@@ -34,6 +34,7 @@
 		9A37A0771A6CF8F4D05529E6 /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A85846DD5843E62317EC796 /* SidebarView.swift */; };
 		9B0022AEA8E2DEA284B519C5 /* YouTubeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62C1D1DB9E63C4E78B46F6DB /* YouTubeView.swift */; };
 		9C8AF2FE3FDCC2E825C82B96 /* YouTubePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4031654C767BD19B4AFFCCEB /* YouTubePlayer.swift */; };
+		9FCA987E8EFCDC51CE366B1E /* RelatedVideosShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AF50C30850FBF9880D44CE6 /* RelatedVideosShelf.swift */; };
 		A04A44BF064DA7AF9E2C5FFA /* DownloadsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F644E6ACBDE5AFE909C0D93 /* DownloadsView.swift */; };
 		A537812EFA37B0526861DBD4 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F03C55D8D29A6B046436FBBD /* ContentView.swift */; };
 		AA3622EE1AEA8EC77DA6D942 /* SourcePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B8AF19C105413122D2AC815 /* SourcePreview.swift */; };
@@ -46,6 +47,7 @@
 		C8DC2ECAE1AA6EDBDDF393D9 /* YouTubeURL.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2DAA3D4D696C0DE32A86846 /* YouTubeURL.swift */; };
 		DB6D90B49B69BBF3FDDB451F /* InnerTubeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43CBE77B3DC7D59D208DA44C /* InnerTubeClient.swift */; };
 		E216362EB165A8B41D22BFF1 /* DownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B83FD414BCF7D35F8F63CF8A /* DownloadManager.swift */; };
+		EA1E10D080A322B3FAF4B892 /* RelatedVideos.swift in Sources */ = {isa = PBXBuildFile; fileRef = B827DF365208A1D3DA20C81F /* RelatedVideos.swift */; };
 		F5D172ACB79FBE833A07F770 /* PlaybackModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3061611531E23EBDB4237FF7 /* PlaybackModel.swift */; };
 		F7D54942AA35E3C560623726 /* ImageLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24F7C31649433986CFB15C8F /* ImageLoader.swift */; };
 /* End PBXBuildFile section */
@@ -66,6 +68,7 @@
 		43CBE77B3DC7D59D208DA44C /* InnerTubeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InnerTubeClient.swift; sourceTree = "<group>"; };
 		486D42DED4FE037078FAE453 /* OPML.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OPML.swift; sourceTree = "<group>"; };
 		4A85846DD5843E62317EC796 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
+		4AF50C30850FBF9880D44CE6 /* RelatedVideosShelf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelatedVideosShelf.swift; sourceTree = "<group>"; };
 		4C82A50F5B5CD3FA5C883DB1 /* Bower.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Bower.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		4F644E6ACBDE5AFE909C0D93 /* DownloadsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadsView.swift; sourceTree = "<group>"; };
 		54090C49B65F709DEC541A31 /* NowPlayingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingView.swift; sourceTree = "<group>"; };
@@ -80,6 +83,7 @@
 		B483498F33E8D93E0225E2D6 /* AppPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPaths.swift; sourceTree = "<group>"; };
 		B59CE9C0442776D36B7D2EE4 /* MP4Muxer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MP4Muxer.swift; sourceTree = "<group>"; };
 		B5C72B3DAF39B19DAB265D44 /* YouTubeWatchPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeWatchPlayer.swift; sourceTree = "<group>"; };
+		B827DF365208A1D3DA20C81F /* RelatedVideos.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelatedVideos.swift; sourceTree = "<group>"; };
 		B83FD414BCF7D35F8F63CF8A /* DownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadManager.swift; sourceTree = "<group>"; };
 		BFC52B777B2A98DDB0E96089 /* LibraryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryService.swift; sourceTree = "<group>"; };
 		C2DAA3D4D696C0DE32A86846 /* YouTubeURL.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeURL.swift; sourceTree = "<group>"; };
@@ -144,6 +148,7 @@
 				28414A47676B3B7C9D9C2AA2 /* DescriptionText.swift */,
 				4F644E6ACBDE5AFE909C0D93 /* DownloadsView.swift */,
 				54090C49B65F709DEC541A31 /* NowPlayingView.swift */,
+				4AF50C30850FBF9880D44CE6 /* RelatedVideosShelf.swift */,
 				10A354A3C71DF1B808FA64D0 /* Sheets.swift */,
 				4A85846DD5843E62317EC796 /* SidebarView.swift */,
 				6BCFE21E49857F24E5C02641 /* SourcePreviewView.swift */,
@@ -181,6 +186,7 @@
 			children = (
 				24F7C31649433986CFB15C8F /* ImageLoader.swift */,
 				BFC52B777B2A98DDB0E96089 /* LibraryService.swift */,
+				B827DF365208A1D3DA20C81F /* RelatedVideos.swift */,
 				9B8AF19C105413122D2AC815 /* SourcePreview.swift */,
 				F52D4604A294EE5D03172153 /* Updater.swift */,
 				FB16CA3908404EA63C6CA432 /* YouTubeSearch.swift */,
@@ -342,6 +348,8 @@
 				F5D172ACB79FBE833A07F770 /* PlaybackModel.swift in Sources */,
 				28CE6ACF9CE284609A2FE88E /* PlaybackPlayer.swift in Sources */,
 				0578C97FAC07ED05C6AF7DCC /* RangeDownloader.swift in Sources */,
+				EA1E10D080A322B3FAF4B892 /* RelatedVideos.swift in Sources */,
+				9FCA987E8EFCDC51CE366B1E /* RelatedVideosShelf.swift in Sources */,
 				35488ABBBF361C1B3718B297 /* Sheets.swift in Sources */,
 				9A37A0771A6CF8F4D05529E6 /* SidebarView.swift in Sources */,
 				AA3622EE1AEA8EC77DA6D942 /* SourcePreview.swift in Sources */,

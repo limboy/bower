@@ -329,6 +329,17 @@ nonisolated final class InnerTubeClient: Sendable {
         return InnerTubeParser.videoSearchPage(from: try await post("search", body: body))
     }
 
+    // MARK: Related videos
+
+    /// One page of the videos YouTube lists beside `videoID` on its watch
+    /// page, or the page after `continuation` when given.
+    @concurrent
+    func relatedVideos(to videoID: String, continuation: String? = nil) async throws -> InnerTubeParser.Page {
+        let body: [String: Any] = if let continuation { ["continuation": continuation] }
+            else { ["videoId": videoID] }
+        return InnerTubeParser.relatedPage(from: try await post("next", body: body))
+    }
+
     // MARK: Previews
 
     /// A channel's header and the first page of its Videos tab.

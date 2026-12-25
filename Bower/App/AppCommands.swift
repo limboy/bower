@@ -78,6 +78,11 @@ struct AppCommands: Commands {
                 Text("One").tag(LoopMode.one)
             }
             Divider()
+            Button(model.isPlayerVisible && model.showsRelated ? "Hide More Like This" : "More Like This") {
+                model.toggleRelated()
+            }
+                .keyboardShortcut("l")
+                .disabled(playback.current == nil)
             Button(playback.current.map { model.store.isBookmarked($0.id) } == true ? "Remove Bookmark" : "Bookmark") {
                 if let video = playback.current { model.store.toggleBookmark(video) }
             }
